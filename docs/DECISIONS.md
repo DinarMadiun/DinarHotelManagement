@@ -1,99 +1,136 @@
-# Architecture & Product Decisions Log (`Hotel Din.Ar` — Brief v3 + Q1, A1–C2 & D1–D7)
+# Architecture, Security & Go-Live Decisions Log (`Hotel Din.Ar` — Consolidated Work Order)
 
 Last updated: 2026-11-29
 
-This document records all client-confirmed rules, partner-approved design decisions (`Q1`, `A1–A6`, `B1–B3`, `C1–C2`, `D1–D7`), superseded items with date and reason, operational & migration safety rules, out-of-scope PMS surfaces that are **hidden (never deleted)**, and decisions that remain **UNCONFIRMED** by the client (kept as configurable settings).
+This document records the authoritative **Consolidated Work Order** (superseding all earlier conflicting drafts), client answers, scope trims (`A1–A4`), security & operational rulings (`B1–B6`), Excel export/import architecture (`C1–C2`), superseded items, **UNCONFIRMED** client settings, and the mandatory **Go-Live Checklist (`D`)**.
 
 ---
 
-## 1. Confirmed by the Client & Partner Rulings (2026-11-29)
+## 1. Confirmed Client Context & Core Rulings (2026-11-29)
 
-1. **Zero Tax (`0%`):** Tariff-sheet prices are final Rupiah amounts paid. Late check-out `10%` is a surcharge, not a tax. No tax lines appear when tax and service charge are both `0%`.
-2. **One Initial Stay Payment, No Deposit:** Deposit features are out of scope and will not be built.
-3. **Cash-Basis Daily Result Only (`labaKas`):** `labaKas = uangMasuk - pengeluaran` on the WIB business date (`Property.cutOffHariBisnis`, **UNCONFIRMED** default `'00:00'` WIB applied at `M5` cut-over via `data-05`) of the payment/expense, tracked per payment method (`TUNAI`, `TRANSFER`, `REDDOORZ`). Accrual/operating profit (`labaOperasional`), `ADR`, and `RevPAR` are hidden (columns preserved).
-4. **Guest Address (`R1`):** Nullable in DB (old rows show `"-"`), required single-line ≤200 chars for new check-ins (completed in `M1`).
-5. **One Price per Room Type (`R3`):** `RoomTypeTariff` (`UNIQUE (roomTypeId, berlakuSejak)`, initial rows back-dated `2000-01-01` WIB, selected by check-in date) is the single source of truth; `RatePlan` kept untouched.
-6. **Early Check-In Is NOT Charged (`R4`, `R6`):** `earlyCheckInFeePerHour` setting defaults to `0` (`OFF`); dawn arrivals (`04:00–07:15` WIB) pay the base nightly rate.
-7. **Multi-Room Visits (`Kunjungan`), Folio Payment Allocation & Integer `"Buku Tamu No."` (`R5`, Rulings `Q1`, `A1`, `A5`, `D3`, `D4`):**
-   - `Reservation` is 1-room (`roomId`) with 1 `Folio` (`Folio.reservationId @unique`). Multi-room stays (e.g. Excel row `"15.17"`, Rp 160.000) create 1 `Reservation` + 1 `Folio` per room linked to **one** `"Kunjungan"` row (`Reservation.kunjunganId`).
-   - **Per-Folio Payment Allocation (`D3`):** A single multi-room payment handover (e.g. `Rp 160.000` `TRANSFER` for rooms `15` and `17`) is allocated across each room's `Folio` (`Rp 80.000` on `fol-15` + `Rp 80.000` on `fol-17` via `allocateVisitPaymentAcrossFolios`), linked by shared `Payment.paymentGroupId`. Every room `Folio` therefore has `totalCharge = 80.000`, `totalPayment = 80.000`, and **`balance = 0`** — neither `Folio` shows a false outstanding/negative balance or blocks check-out or `DailyClose`, while daily cash sums `80.000 + 80.000 = Rp 160.000`.
-   - **Legacy Reservations Without `Kunjungan` (`D4`):** Pre-existing `Reservation` rows (`kunjunganId IS NULL`) receive a `Kunjungan` **lazily** inside the DB transaction (`ensurePrismaReservationKunjungan`) at first invoice issuance or check-out, with **`nomorBukuTamu = NULL` and `bukuTamuPeriode = NULL` (none, rendered as `"-"`)** so historical stays never consume or shift `SequenceCounter`.
-   - **`nomorBukuTamu` Storage & `bukuTamuStartingNumber` (`A5`):** Stored as `INTEGER` + `bukuTamuPeriode TEXT` on `Kunjungan` (formatted at display time via `formatBukuTamuDisplay`: plain `"1"`, `"2"` by default). `Property.bukuTamuStartingNumber` (default `1`) applies **ONLY when the `SequenceCounter` row for that `(counterKey, periodKey)` is first created** (`INSERT` initial value; subsequent increments always add `+ 1`). Manual integer override checks duplicates via partial unique index, advances the counter floor monotonically, and writes an `AuditLog` entry.
-8. **Invoices: `UTAMA` per Visit (`Invoice.folioId` Anchor Rule) & `TAMBAHAN` per `paymentId` (`R5`, `R6`, Rulings `A1`, `A2`, `D3`):**
-   - `Folio` stays `OPEN` until check-out. Initial stay payment issues `Invoice.jenis = 'UTAMA'` (`UNIQUE ("kunjunganId") WHERE "status" = 'ISSUED' AND "jenis" = 'UTAMA'` and `UNIQUE ("reservationId") WHERE "status" = 'ISSUED' AND "jenis" = 'UTAMA' AND "reservationId" IS NOT NULL`).
-   - **Meaning of `Invoice.folioId` on Multi-Room `UTAMA` (`D3`):** `Invoice.kunjunganId` + `snapshotJson` represent the entire visit (all rooms, e.g. `"15, 17"`, total `Rp 160.000`). `Invoice.folioId` (and `Invoice.reservationId` / `Invoice.paymentId`) points deterministically to the **primary (anchor) room's `Folio`** in the visit (lowest room number in natural sort order, e.g. Room `15`'s `fol-15`). Querying the `UTAMA` receipt from any reservation/folio in the same `Kunjungan` resolves via `kunjunganId` to that single `UTAMA` receipt.
-   - Supplementary post-check-in charges (stay extension, late check-out `10%` fee) each record their own `Payment` and issue `Invoice.jenis = 'TAMBAHAN'` linked via required `Invoice.paymentId -> Payment.id` (`UNIQUE ("paymentId") WHERE "status" = 'ISSUED' AND "jenis" = 'TAMBAHAN'`).
-   - Late check-out **WAIVE (`C2`)** requires a reason + `AuditLog` (`aksi = 'WAIVE'`) + `Reservation.lateCheckOutWaived*`, which must be **stripped at field level in every API response** when `"Kunci Keuangan"` is locked.
-9. **Immutability of Closed `DailyClose` Rows & Calculation-Version Marker (`D6`):**
-   - Previously closed `DailyClose` rows (`status = 'CLOSED'`) were computed under legacy `00:00Z–23:59Z` (`07:00–06:59` WIB) rules. **Closed `DailyClose` rows MUST NEVER be recomputed** when `M5.1` WIB bucketing or `cutOffHariBisnis` changes.
-   - `DailyClose.calcVersion` (`'LEGACY_UTC_V1'` default on existing rows; `'WIB_CASH_V2'` on new `M5` closes) and `DailyClose.cutOffJam` (snapshot of `cutOffHariBisnis` at close time) mark each row's rule version so monthly reports use frozen snapshots for `CLOSED` days, apply `'WIB_CASH_V2'` live bucketing only to `OPEN` days, and display an explicit transition notice whenever a month contains both `'LEGACY_UTC_V1'` and `'WIB_CASH_V2'` rows rather than silently mixing rules.
-10. **Reservation Timestamp Semantics (`D7`):**
-    - Today, UI `<input type="date">` sends `"YYYY-MM-DD"`, which `new Date(tanggalCheckIn)` stores as **`YYYY-MM-DDT00:00:00.000Z` (`07:00` WIB)** in `tanggalCheckIn`/`tanggalCheckOut`, whereas `actualCheckIn`/`actualCheckOut` store **real-time UTC instants (`new Date()`)** at walk-in / check-in / check-out. `M3` stay pricing and `"BUKTI PEMBAYARAN"` must evaluate arrival/departure wall-clock hours from `actualCheckIn`/`actualCheckOut` (or explicit WIB date+time inputs), never misinterpreting a date-only `00:00:00.000Z` `tanggalCheckIn` as a `07:00` WIB arrival.
-11. **P0 Security Hotfix (`M0`, Rulings `B1–B3`, `D1–D2`):**
-    - Fail-closed `NEXTAUTH_SECRET` (`B2`), forced first-login password change via one-way bcrypt digest comparison (`B1`), server/API `User.aktif` DB check (`B3`), demo login buttons removed, and `scripts/secure-seed-accounts.ts` (`D1`, dry-run by default, `--apply` sets `aktif = false` on unused accounts still matching the seed password without printing passwords/hashes).
-12. **Single Operational Role & `"Kunci Keuangan"` Lifecycle (`R8`, Rulings `C1–C2`):**
-    - `FinancialUnlockSession` revoked on key change/reset, user deactivation, or logout; brute-force lockout on singleton `FinancialSecurityConfig` is **global** across the property (`C1`).
-
----
-
-## 2. Migration & Operational Safety Rules (`A6`, `D1–D2`, `D5–D6`)
-
-1. **No Earlier M2 Draft Applied & No Auto-Migrate on Deploy (`A6`, `D2`):** Zero M2 drafts were ever run against any DB. Zero `.env*` files are tracked or in git history. `package.json` (`prisma generate && next build --webpack`) and `vercel.json` never run `prisma migrate deploy`.
-2. **Non-Idempotent Migration:** `prisma/migrations/20261129000000_hotel_dinar_m2/migration.sql` is **NOT idempotent** — do **not** run it twice.
-3. **Rollback Data-Loss & Non-Deletion Rules (`A6`, `D5`):**
-   - `rollback.sql` **drops `"Kunjungan"` (permanently deleting all filled `nomorBukuTamu` values)**, `"Invoice"`, `"SequenceCounter"`, `"RoomTypeTariff"`, `"FinancialUnlockSession"`, `"FinancialSecurityConfig"`, and additive columns on `"Reservation"`, `"Payment"`, `"DailyClose"`, and `"Property"`.
-   - `data-02-taxconfig-zero.down.sql` **deactivates** (`aktif = false`) `'taxconfig-dinar-zero-20261129'` instead of deleting it (`D5`).
-   - `data-03-initial-room-type-tariffs.up.sql` reports matched `RoomType` counts via `RAISE NOTICE` and aborts with `RAISE EXCEPTION` unless **exact 3 active `RoomType` rows** (`1 VIP`, `1 Standar`, `1 Ekonomi` by `lower(btrim(nama))`) match (`D5`).
-4. **Order of Applying Operator Steps, Migrations & Data Scripts Relative to Code Releases:**
-   - **Step 1 — Pre-M0 Operator Security & Release `M0` + `M1` Code (Zero DB Schema Migration):**
-     1. Audit past `"AuditLog"` (`WHERE "aksi" = 'LOGIN'`) on the live DB.
-     2. Set a strong random `NEXTAUTH_SECRET` in production/Vercel env (invalidates all existing sessions).
-     3. Deploy `M0` + `M1` code, rotate the active admin account password immediately, and run `scripts/secure-seed-accounts.ts` (dry-run first, then `--apply`) to deactivate all unused seeded accounts (`aktif = false`).
-   - **Step 2 — Restored-Backup Verification (`M2` Gate):** Restore a copy of the production backup to an isolated test DB; reconcile `RoomType` names if needed (`scripts/reconcile-rooms-dry-run.ts`); test `migration.sql`, `data-01..05.up.sql`, `data-05..01.down.sql`, and `rollback.sql`.
-   - **Step 3 — Production Additive DDL & Pre-Code Seed Data (Safe while `M0`/`M1` code is live):**
-     1. Take a fresh production PostgreSQL backup.
-     2. Run `migration.sql` **once** (existing `DailyClose` rows automatically receive `calcVersion = 'LEGACY_UTC_V1'`).
-     3. Run `data-03-initial-room-type-tariffs.up.sql` (requires exact 3 `VIP`/`Standar`/`Ekonomi` `RoomType` rows) and `data-04-early-checkin-zero.up.sql`.
-   - **Step 4 — Initialize `"Kunci Keuangan"` & Release `M2A` Code:** Run `scripts/set-kunci-keuangan.ts` once, then deploy `M2A`.
-   - **Step 5 — Cut-Over Config Data Scripts & Release `M3`–`M5` Code Together:** Apply behavior-changing scripts `data-01-property-checkin-1300.up.sql`, `data-02-taxconfig-zero.up.sql`, and `data-05-property-cutoff-0000.up.sql` (`cutOffHariBisnis -> '00:00'`, UNCONFIRMED) together with deploying `M3`–`M5` code. Closed `LEGACY_UTC_V1` `DailyClose` rows remain untouched.
+1. **Production Environment Status:**
+   - The current production database holds **DUMMY data only** until go-live; real hotel data enters **only** after `M0–M7` are accepted and every Go-Live Checklist gate (`Section 7`) passes.
+   - The GitHub repository (`ErzAaaa/Sistem-Manajemen-Hotel`) **was public** (treat any literal in past commits as public) and **will become private** (note: Vercel's GitHub App integration must be re-checked after changing repo visibility).
+   - The application is used **ONLY from the hotel PC**.
+   - The legacy Excel guest/payment book **must be importable** (`R9` / `M7`) before go-live, then retained as a read-only archive.
+   - Server-side `.xlsx` Excel export: **Monthly = Must**, **Daily = Should**.
+2. **Zero Tax (`0%`):** Tariff-sheet prices are final Rupiah amounts paid (`pajakDaerahPct = 0`, `serviceChargePct = 0`). Late check-out `10%` is a surcharge, not a tax.
+3. **Stay Pricing (`R3`, `R4`, `A2`):**
+   - One price per room type in `RoomTypeTariff` (`tarifDasar` ≤2 guests, `tarifLebih2Tamu` >2 guests; `over2RateMode`: `'REPLACEMENT'` default or `'SURCHARGE'`; `childrenCountTowardOver2 = true` default).
+   - `earlyCheckInFeePerHour` defaults to `0` (`OFF`; dawn arrivals `04:00–07:15` WIB pay the base nightly rate).
+   - **Simplified Late Check-Out (`A2`):** Flat `10%` charged **once** (`lateCheckOutPct = 10` after `jamCheckOut = '12:00'` WIB). Alternative `HOURLY_PCT`, `lateCheckOutFullNightAfterHour`, and `lateCheckOutGraceMinutes` are **removed from scope**. At check-out, staff chooses **CHARGE** (`FolioCharge` + `Payment #2`) or **WAIVE** (required reason + `AuditLog` + `Reservation.lateCheckOutWaived*`, stripped at field level whenever `"Kunci Keuangan"` is locked).
+4. **Defer Digital Invoice — Paper Booklet Stays, Add Visit Print View (`A1`):**
+   - **Deferred (`R5`/`M4.3` trimmed):** Digital `Invoice` table, sequential invoice counter, `jenis` (`UTAMA`/`TAMBAHAN`), `void`/`replace` fields, `SALINAN` watermark, and `invoiceNumberPrefix` are **removed** from the unapplied M2 schema/SQL.
+   - **Kept & Built in `M4`:** `Kunjungan` visit grouping, `BUKU_TAMU` `SequenceCounter` (integer `nomorBukuTamu` + `bukuTamuPeriode`, `bukuTamuStartingNumber` applied **only** when a period's counter row is first created), `visit-folio` payment allocation, `terbilangRupiah`, and a **simple Visit Receipt Print View** (hotel header, `Buku Tamu No.`, guest + address, room(s), WIB check-in/out, stay charges + any late check-out `FolioCharge`, payments including `Payment #2`, total, `terbilang`, payment method) to assist or mirror the physical carbon booklet.
+5. **Explicit Multi-Room Visit Payment Allocation Rule (`D3`, `B1`):**
+   - Sort room Folios in a `Kunjungan` deterministically by `room.nomor` (`id-ID` numeric natural order); index `0` is the **anchor Folio**.
+   - Let $T_i = \max(0, \text{round}(\text{targetAmount}_i))$ and $T = \sum_i T_i$. For a whole-Rupiah payment $P > 0$:
+     1. **Exact full payment ($P = T$):** Allocate $A_i = T_i$ (e.g. `VIP 180.000 + Ekonomi 80.000 = 260.000`, or `Ekonomi 80.000 + 80.000 = 160.000` -> `balance = 0` on every Folio).
+     2. **Partial ($0 < P < T$) or Overpayment ($P > T$) when $T > 0$:** Allocate proportionally $A_i = \lfloor P \cdot T_i / T \rfloor$ and place the integer rounding remainder $P - \sum_i A_i$ on the anchor Folio $A_0$ so $\sum_i A_i = P$.
+     3. **Zero target ($T = 0$):** Allocate $P$ to $A_0$ and $0$ to sibling Folios.
+   - Multi-room handover rows share one `Payment.paymentGroupId`. **Voiding any `Payment` with a `paymentGroupId` voids all non-void sibling rows in that group atomically** inside one transaction, requires a non-empty `alasanVoid`, recalculates every affected Folio, and writes an `AuditLog` entry. Each room in a multi-room visit may check out independently once its own Folio has `balance <= 0`.
+   - Legacy pre-M2 `Reservation` rows (`kunjunganId IS NULL`) receive a `Kunjungan` **lazily** on first print-view/check-out with `nomorBukuTamu = NULL` (`"-"`).
+6. **Arrival Datetime & Payment Date Editing (`B4`, `D7`):**
+   - Staff may enter/adjust actual arrival datetime (`actualCheckIn`) and payment datetime (`Payment.tanggal`, defaulting to `now()`), **restricted to the currently open WIB business day** (writes into a `CLOSED` `DailyClose` business day are rejected with `400`). Overrides write an `AuditLog` entry recording old (`dataBefore`) and new (`dataAfter`) timestamps.
+   - Stay pricing evaluates WIB wall-clock hours from `actualCheckIn`/`actualCheckOut` (never treating date-only `00:00:00.000Z` `tanggalCheckIn` from `<input type="date">` as `07:00` WIB).
+7. **Cash-Basis Daily Result, `"Setoran & Selisih Kas"` & `DailyClose` Immutability (`R7`, `A3`, `D6`):**
+   - `labaKas = uangMasuk - pengeluaran` bucketed by WIB `cutOffHariBisnis` (`'00:00'` WIB **UNCONFIRMED**, applied at `M5` cut-over via `data-05`).
+   - **Closed `DailyClose` rows (`status = 'CLOSED'`) are never recomputed.** `DailyClose.calcVersion` (`'LEGACY_UTC_V1'` vs `'WIB_CASH_V2'`) + `cutOffJam` prevent silent rule mixing in monthly reports/exports.
+   - **`"Setoran & Selisih Kas"` (`A3`, Should):** At day close, staff enters physical counted cash (`kasFisikHitung`); server computes `kasDiharapkan` from the configurable formula (`Property.setoranRumusMode`, default `'TUNAI_MIN_TUNAI_EXPENSE'`: `TUNAI received - TUNAI expenses + kasAwalSetoran`), stores `kasDiharapkan`, `kasFisikHitung`, `selisihKas = kasFisikHitung - kasDiharapkan`, and `catatanSetoran` on `DailyClose`, writes `AuditLog`, and exposes variance/expected figures **only** behind `"Kunci Keuangan"`.
+8. **Single Operational Role, `"Kunci Keuangan"` & Serverless Login Throttling (`R8`, `B3`, `B5`, `C1–C2`):**
+   - **Single Role (`B5`):** `User.role` column and legacy values (`OWNER`, `MANAJER`, `RESEPSIONIS`, `ADMIN_KEUANGAN`) stay in DB, mapped in **one central module (`src/lib/permissions.ts`)** to a single operational role (`can()` defaults to `DENY`; new users receive the working role; role names/badges/selectors are completely removed from UI; `/` lands on `/reservasi` with zero financial widgets). Acceptance gate: `git grep` for legacy role names matches **only** the central mapping (plus untouched `prisma/seed.ts` if preserved) and tests.
+   - **`"Kunci Keuangan"` (`C1–C2`):** Singleton `FinancialSecurityConfig` (global lockout across the property) + 15-min `FinancialUnlockSession` revoked on key change/reset, user deactivation, or logout. Field-level stripping removes `DailyClose` financial/setoran fields and `Reservation.lateCheckOutWaived*` whenever locked.
+   - **DB Login Throttling (`B3`):** `LoginThrottle` (per normalized `USERNAME` and `IP` when present, stored in PostgreSQL for serverless Vercel) + `LoginAttemptLog` recording every failed login (`attemptedUsername`, `userId` if matched, `ipAddress`, `createdAt`, `failureReason`, **never** any password) + `AuditLog` (`LOGIN_FAIL`) when `userId` exists.
 
 ---
 
-## 3. Superseded Items (With Date & Reason)
+## 2. Cryptographic & Repo Hygiene Findings (`B4`, `B6`)
+
+1. **What `ENCRYPTION_KEY` Encrypts & Rotation Impact (`B4`):**
+   - Defined in [src/lib/crypto.ts](file:///d:/Sistem%20Manajemen%20Hotel/hotel-app/src/lib/crypto.ts#L5-L35) (`AES-256-GCM`, 32-byte key derived via `SHA-256(secret)`, 12-byte random IV, 16-byte GCM authTag, stored as `ivHex:authTagHex:cipherHex`).
+   - Encrypts **only `Guest.nomorIdentitas`** (NIK / Paspor / SIM), written in `POST /api/tamu` (`src/app/api/tamu/route.ts#L159`) and `PUT /api/tamu/[id]` (`src/app/api/tamu/[id]/route.ts#L166`), and decrypted + masked (`****1234`) in `GET /api/tamu*` and `maskGuestIdentity` (`src/lib/reservasi-folio.ts#L46`).
+   - **CRITICAL ROTATION WARNING:**
+     1. Rotating `ENCRYPTION_KEY` **breaks decryption** of all existing encrypted `Guest.nomorIdentitas` rows (`decryptText` catches the GCM authTag error and returns the raw `iv:tag:cipher` hex string, causing masked UI to display `****<last4hex>`). Do **not** rotate `ENCRYPTION_KEY` without running an offline decrypt-with-old / re-encrypt-with-new migration script.
+     2. Notice line 6 of `src/lib/crypto.ts`: `process.env.ENCRYPTION_KEY || process.env.NEXTAUTH_SECRET || 'hotel-management-secret-key-32ch'`. Because `ENCRYPTION_KEY` IS explicitly set in `.env` / `.env.vercel`, rotating `NEXTAUTH_SECRET` will **not** affect `ENCRYPTION_KEY` **provided `ENCRYPTION_KEY` remains explicitly set in the server environment** (never unset `ENCRYPTION_KEY`!).
+2. **Git History Hygiene Audit (`B6` — Zero Values Printed):**
+   - Zero `.env*` files, zero `postgres://` / `postgresql://` connection strings, zero live Supabase keys, and zero live `ENCRYPTION_KEY` / `NEXTAUTH_SECRET` values exist in git history across all commits and branches.
+   - **Public-Repo Exposures Identified & Remediation:**
+     - `prisma/seed.ts` (commit `d21f83c`): **YES — held the plaintext default seed password in public git history.** Treat that password and all 4 seeded accounts (`owner`, `manajer`, `resepsionis`, `keuangan`) as publicly compromised; disable/rotate via `scripts/secure-seed-accounts.ts --apply` before real data.
+     - `src/lib/auth.ts` & `src/middleware.ts` (`d21f83c`, `2904559`): held hardcoded JWT fallback `'hotel-management-secret'` (removed in `M0` commit `6de1dec`).
+     - `src/lib/crypto.ts` (`d21f83c`): holds fallback literal `'hotel-management-secret-key-32ch'` (harmless **only** if `ENCRYPTION_KEY` is always set on the server; fail-closed check to be added once approved, without changing the active `ENCRYPTION_KEY`).
+     - `prisma/dev.db` (`d21f83c`, `2904559`): 200 KB local dev SQLite file committed during scaffolding (dummy seed data only).
+   - **Repo Visibility Note:** Switching `ErzAaaa/Sistem-Manajemen-Hotel` from Public to Private on GitHub can pause Vercel webhook deployments if the Vercel GitHub App only had public-repo scope; re-verify repository access in **Vercel Dashboard -> Settings -> Git** immediately after making the repo private.
+
+---
+
+## 3. Excel Export (`C1`) & Legacy Import (`C2` / `M7`) Dependency & Advisory Decision
+
+- **Existing `package.json` Check:** No `.xlsx` package is currently installed.
+- **2025–2026 Security Advisory Check (`C1`, `C2f`):**
+  - `xlsx` (`SheetJS` on public npm, `0.18.5`): **REJECTED** — unpatched **CVE-2023-30533** (Prototype Pollution) and **CVE-2024-22363** (ReDoS) on the public npm registry.
+  - `exceljs` (`<= 4.4.0`): **REJECTED for untrusted upload parsing** — 2026 Prototype Pollution advisories (**CVE-2026-128337**, **CVE-2026-128336**, **CVE-2026-78207**) in `mergeConditionalFormattings`, `definedNames`, and `under-dash.js`.
+  - `fflate` (`<= 0.8.2`): had **CVE-2026-45820** (ZIP64 infinite loop, fixed in `>= 0.8.3`) and unbounded decompression if size guards are omitted.
+- **Selected Architecture — Zero-Dependency Hardened OOXML Module (`src/lib/xlsx-oo.ts`) Using Node Built-In `zlib`:**
+  - **Justification:** Requires **zero new npm dependencies** (eliminating third-party spreadsheet prototype-pollution supply-chain surface completely) while supporting everything `C1` and `C2` need:
+    - **Reader (`M7` Import):** Validates ZIP magic bytes (`PK\x03\x04`, rejecting `.xls` BIFF), enforces strict file-size (≤10 MB), entry-count (≤64), compressed/uncompressed byte caps (≤25 MB per entry, ≤40 MB total, max 25:1 compression ratio), rejects `.xlsm` macros (`vbaProject.bin`), external links (`xl/externalLinks/*`), and XML `<!DOCTYPE`/`<!ENTITY` declarations (XXE), uses `Object.create(null)` dictionaries, and reads **cached `<v>` / `<is>` / `sharedStrings.xml` values only** (never evaluating `<f>` formulas).
+    - **Writer (`M5` Export):** Emits standards-compliant `.xlsx` (`workbook.xml`, `styles.xml` with numeric `#,##0` Rupiah and `dd/mm/yyyy` date formats, `sharedStrings.xml`, multiple `sheetN.xml` tabs) compressed via `zlib.deflateRawSync`, with formula-injection sanitization (`=`, `+`, `-`, `@`, `\t`, `\r` prefixed with `'`) shared with all `.csv` exports (`/tamu` APOA CSV and `/laporan` CSV).
+
+---
+
+## 4. Superseded Items (Consolidated Log)
 
 | Date | Superseded Item | Replaced By | Reason |
 | :--- | :--- | :--- | :--- |
-| 2026-11-29 | **Brief v1/v2 `R2` Room Mapping** (`01–10` Ekonomi, `11/12A/12/14–17` Standar, `18–21` VIP). | **Corrected 21-room mapping:** `VIP` `01–10`; `Standar` `18–21`; `Ekonomi` `11, 12A, 12, 14–17` (no `13`). DRY RUN ONLY. | Cross-checked paper receipt against 4 Excel rows (room `6` = `180.000`; `11` & `12A` = `80.000`; `"15.17"` = `160.000`). |
-| 2026-11-29 | **Brief v1/v2 `R4` Early Check-In Fee** (`Rp 10.000`/started hour, `DEFAULT 10000`). | `earlyCheckInFeePerHour DEFAULT 0` (`OFF`) + `data-04`; dawn arrivals (`04:00–07:15` WIB) pay base rate. | Client confirmed early check-in is not charged. |
-| 2026-11-29 | **Brief v2 `M2A` (`STAF`/`PEMILIK` + owner password step-up)** & storing `"Kunci Keuangan"` columns on `Property`. | Single operational role + singleton `FinancialSecurityConfig` + `FinancialUnlockSession` (revoked on key change, deactivation, or logout; global lockout). | One staff role handles front desk + finance; server-validated singleton/session tables never trust client flags. |
-| 2026-11-29 | **Earlier M2 draft storing `nomorBukuTamu TEXT` on `Reservation` and `UNIQUE (reservationId, jenis)` on `Invoice`.** | `Kunjungan` (`nomorBukuTamu INTEGER`, `bukuTamuPeriode TEXT`), `Reservation.kunjunganId` (lazy `NULL` `nomorBukuTamu` for old rows), per-Folio `Payment.paymentGroupId` allocation, `UTAMA` unique per visit & reservation, `TAMBAHAN` unique per `paymentId`. | Supports 2-room visits (`"15.17"` = `80.000 + 80.000`, zero false Folio balance, 1 `Buku Tamu No.`, 1 `UTAMA` receipt) and multiple `TAMBAHAN` receipts on one stay. |
-| 2026-11-29 | **Silent `data-03` `INSERT ... SELECT` & `DELETE` in `data-02.down.sql`.** | `data-03` `DO $$` block with `RAISE NOTICE` + `RAISE EXCEPTION` unless exact 3 `RoomType` rows match; `data-02.down.sql` deactivates (`aktif = false`) instead of `DELETE`. | Prevents silent 0-row tariff seed on un-reconciled room types and preserves FK/audit safety on `TaxConfig` (`D5`). |
-| 2026-11-29 | **UTC Day Boundaries (`00:00Z–23:59Z`) & initial scaffold `cutOffHariBisnis = '06:00'`.** | WIB business-day boundaries using `Property.cutOffHariBisnis` (`'00:00'` WIB, UNCONFIRMED, applied at Step 5 via `data-05`) + `DailyClose.calcVersion` (`LEGACY_UTC_V1` vs `WIB_CASH_V2`). | Fixes `04:00–05:00` WIB dawn misbucketing while keeping closed historical `DailyClose` snapshots immutable (`D6`). |
-| 2026-11-29 | **Phase 1 Accrual Profit (`labaOperasional`), USALI, `ADR`, `RevPAR`, and full-PMS calendars/OTA screens.** | Cash-basis `labaKas` + locked Monthly Cash Report; out-of-scope PMS views hidden (columns/tables preserved). | Matches client's Excel cash-book workflow. |
+| 2026-11-29 | **Digital `Invoice` (`R5`/`M4.3`), `Invoice` table, invoice `SequenceCounter`, `UTAMA`/`TAMBAHAN`, `void`/`replace`, `SALINAN`, `invoiceNumberPrefix`.** | Paper carbon receipt booklet stays; `M4` builds a **Visit Receipt Print View** + `terbilangRupiah` (retaining `Kunjungan`, `BUKU_TAMU` `SequenceCounter`, and `visit-folio`). | Consolidated Work Order `A1`: client only asked for guest address and one price per room type. |
+| 2026-11-29 | **Alternative Late Check-Out Modes (`HOURLY_PCT`, `lateCheckOutFullNightAfterHour`, `lateCheckOutGraceMinutes`).** | Flat `10%` charged once (`lateCheckOutPct = 10`). | Consolidated Work Order `A2`. |
+| 2026-11-29 | **Earlier `M5` without physical cash count.** | Add `"Setoran & Selisih Kas"` (`kasDiharapkan`, `kasFisikHitung`, `selisihKas`, `catatanSetoran` on `DailyClose`, configurable `setoranRumusMode` + `kasAwalSetoran`, locked behind `"Kunci Keuangan"`). | Consolidated Work Order `A3`. |
+| 2026-11-29 | **Non-staying visitors, occupancy/`ADR`/`RevPAR`, OTA/channel/housekeeping/POS/CRM.** | Strictly out of scope (existing columns/tables untouched, UI hidden). | Consolidated Work Order `A4`. |
+| 2026-11-29 | **Brief v1/v2 `R2` Room Mapping & Early Check-In `Rp 10.000/h`.** | `VIP` `01–10`, `Standar` `18–21`, `Ekonomi` `11, 12A, 12, 14–17` (dry-run only); `earlyCheckInFeePerHour = 0` (`OFF`). | Brief v3. |
+| 2026-11-29 | **UTC `00:00Z–23:59Z` day bounds & `'06:00'` scaffold default.** | WIB `cutOffHariBisnis` (`'00:00'` WIB UNCONFIRMED via `data-05` at `M5` cut-over) + immutable `DailyClose.calcVersion` (`LEGACY_UTC_V1` / `WIB_CASH_V2`). | Fixes `04:00–05:00` WIB dawn payments without altering closed days (`D6`). |
 
 ---
 
-## 4. Out-of-Scope PMS Surfaces to HIDE (Never Delete)
+## 5. Out-of-Scope Surfaces to HIDE (Never Delete)
 
-1. **Reservation Calendar / 7-Day Tape Chart** (`viewMode = 'tape'` in `src/app/(dashboard)/reservasi/page.tsx`).
-2. **Seasonal Rate Calendar (`RateCalendar`) & Multi-Channel RatePlan UI** in `src/app/(dashboard)/tarif/page.tsx`.
-3. **OTA Commission (`komisiOtaPct`, `namaOta`), Extra-Bed, Early Check-In Toggle (when `0`), and `DEPOSIT` / `KARTU_*` / `DIBAYAR_OTA` Payment Options** in new forms (`reservasi/page.tsx`, `folio/page.tsx`).
-4. **Accrual Profit (`labaOperasional`), USALI-Lite Statement, `ADR`, and `RevPAR`** across `laporan/page.tsx`, `tutup-hari/page.tsx`, and default landing views.
-5. **Demo Quick-Fill Login Buttons (`M0`, removed) & Multi-Role Account Creation Selector (`M2A`)** in `login/page.tsx` and `users/page.tsx`.
+1. 7-Day Tape Chart (`reservasi/page.tsx`), `RateCalendar` & multi-channel `RatePlan` (`tarif/page.tsx`).
+2. OTA commission, Extra-Bed, Early Check-In toggle (when `0`), and `DEPOSIT` / `KARTU_*` / `DIBAYAR_OTA` payment options.
+3. Accrual profit (`labaOperasional`), USALI statement, occupancy/`ADR`/`RevPAR` KPIs, and `/laporan` as default landing page.
+4. Role selectors, role badges, and role labels in `/users`, navigation menus, and headers (`B5`).
 
 ---
 
-## 5. Decisions Still UNCONFIRMED by the Client (Settings / Gated)
+## 6. Decisions Still UNCONFIRMED by the Client (Settings / Gated)
 
-1. **Business-Day Cut-Off (`cutOffHariBisnis = '00:00'` WIB — `R6`, `R7`, `D6`):** **UNCONFIRMED.** Previous `'06:00'` came from initial Phase 1 scaffolding (`d21f83c`), while legacy code used `00:00Z–23:59Z` (`07:00–06:59` WIB). Held as configurable `Property.cutOffHariBisnis` (`'00:00'` WIB applied at `M5` cut-over via `data-05`).
-2. **21-Room Mapping (`R2`):** `VIP` `01–10`, `Standar` `18–21`, `Ekonomi` `11, 12A, 12, 14–17` (no `13`). Held as read-only DRY RUN until confirmed.
-3. **`"Buku Tamu No."` Physical Book Format (`R5`):** Stored as `INTEGER` + `bukuTamuPeriode`; default display is plain number (`"1"`, `"2"`), no prefix, no zero-padding, `'YEARLY'` reset, `bukuTamuStartingNumber = 1` (applied only when period counter row is first created).
-4. **Payment at Check-In + Supplementary Receipt for Late Check-Out (`R6`):** Default payment + `UTAMA` invoice at check-in (1 per `Kunjungan`), `Folio` kept `OPEN` until check-out, `TAMBAHAN` supplementary receipt per `paymentId`.
-5. **Late Check-Out Grace Minutes & Full-Night Cutoff (`R4`, `R6`):** `lateCheckOutGraceMinutes = 0`, `lateCheckOutFullNightAfterHour = null` (`OFF`), `lateCheckOutMode = 'FLAT_PCT'` (`10%` once vs. `'HOURLY_PCT'`).
-6. **Over-2-Guest Mode, Children Count & Max Guests (`R4`, `R6`):** `over2RateMode = 'REPLACEMENT'`, `childrenCountTowardOver2 = true`, `maxGuestsPerRoom = null`.
-7. **Hotel Name Spelling & Phone Area Code (`R6`):** Editable `Property.nama` (`"Hotel Din.Ar"`), `telepon` (area code `0351`).
-8. **Invoice Number Format & Signer (`R5`, `R6`):** `invoiceNumberPrefix = 'BP'`, editable `namaPenandatangan`.
-9. **Address Required for All Guests (`R1`):** `requireAddressForAllGuests = false` (required on new check-ins by default).
-10. **Write-Only Expense Entry Without `"Kunci Keuangan"` & Key-Gated Admin Screens (`R8`):** Kept in one central access-control config object.
-11. **RedDoorz Payout Flow (`R7`):** Unknown; recorded on payment date received (`metode = 'REDDOORZ'`).
-12. **Non-Staying Visitors Definition (`R7`):** Unknown; shares generic `SequenceCounter` design when confirmed, **not built now**.
+1. **`RUMUS SETORAN` Formula & Per-Shift vs. Daily Cash Handover (`A3`):** `setoranRumusMode` (`'TUNAI_MIN_TUNAI_EXPENSE'` default) + optional `kasAwalSetoran = 0`; daily only (per-shift UNCONFIRMED).
+2. **Legacy Excel Workbook Exact Column Layout, `"TF"` Marker & `REDODRZ` Sheet Semantics (`C2`):** Handled via interactive column-mapping wizard + saved `ImportMappingTemplate` (never hardcoded); `"TF"` -> `TRANSFER` else `TUNAI` `[ASSUMPTION]`; `REDODRZ` sheet -> `REDDOORZ` `[ASSUMPTION]`.
+3. **Business-Day Cut-Off (`cutOffHariBisnis = '00:00'` WIB — `D6`):** UNCONFIRMED; applied at `M5` cut-over via `data-05`.
+4. **21-Room Mapping (`R2`):** Held as read-only dry-run until confirmed.
+5. **`"Buku Tamu No."` Format (`R5`):** Plain integer (`"1"`, `"2"`), no prefix/padding, `'YEARLY'` reset, `bukuTamuStartingNumber = 1` (applied only when period counter row is first created).
+6. **Over-2-Guest Mode (`REPLACEMENT` vs `SURCHARGE`), Children Count (`true`), Max Guests (`null`), Hotel Name Spelling, Phone Area Code (`0351`), Signer Name, Address Required for All Guests (`false`), Write-Only Expense Entry Without Key.**
+7. **Local Hotel Tax (`PBJT`) Status:** Confirmed `0%` for now; subject to accountant/Bapenda verification before go-live (`Section 7.vii`).
+
+---
+
+## 7. Mandatory Go-Live Checklist (`D` — Real Data Gate)
+
+**Zero real guest or financial data may be entered or imported into production until ALL seven gates below are completed and signed off:**
+
+- [ ] **(i) Milestones `M0`–`M7` Accepted & Green:** Every milestone `M0`, `M1`, `M2`, `M2A`, `M3`, `M4`, `M5`, `M6`, and `M7` is reviewed and accepted, with full unit/integration tests, lint on touched modules, and production build green.
+- [ ] **(ii) Offline Real-Excel Dry-Run Reconciliation (`Diff = 0`):** Dry-run import of the hotel's actual Excel workbook on an **offline restored/staging PostgreSQL copy** reconciles per-day and per-month totals by payment method (`TUNAI`, `TRANSFER`, `REDDOORZ`) and row counts with **difference = `Rp 0`** (and all `"needs review"` rows resolved with the client).
+- [ ] **(iii) Side-by-Side Parallel Run (`Excel` + `App`):** Run the app alongside the current Excel/paper book with **matching daily cash totals (`uangMasuk` by method, `pengeluaran`, `labaKas`, and `"Setoran & Selisih Kas"`)**.
+  - *Proposed duration (partner decides):* **7 consecutive business days** (1 full week — covers weekday + weekend volume, overnight dawn check-ins `04:00–07:15` WIB, multi-room stays, late check-outs, and at least one RedDoorz cycle).
+- [ ] **(iv) Verified Backup & Restore Drill:** Automated daily PostgreSQL backup configured, plus at least one end-to-end backup -> restore -> `verify-m2.sql` drill proven by the operator before wiping dummy data for go-live.
+- [ ] **(v) Deployment Network Restriction & Private Repository:**
+  - GitHub repository switched to **Private**, and Vercel Git integration re-verified.
+  - Since the app is used **only from the hotel PC**, choose and enforce one deployment access boundary before real data:
+    | Option | Pros | Trade-Offs |
+    | :--- | :--- | :--- |
+    | **Option 1: Local Hosting on Hotel PC** (`next start` as Windows service + local PostgreSQL + automated encrypted daily off-site backup to cloud storage) | Zero public internet exposure of app or guest PII; works even during Madiun ISP outages; zero serverless cold starts. | Requires UPS power protection on the hotel PC, Windows service auto-restart, and scheduled off-site backup monitoring; remote owner viewing requires Tailscale/Zero-Trust tunnel. |
+    | **Option 2: Cloud Hosting (Vercel + Supabase) Behind Cloudflare Zero Trust / Device Certificate / Static IP Gate** | Managed DB & zero local server maintenance on hotel PC; easy remote owner access if ever requested later. | Requires internet connectivity at front desk; Vercel Hobby/Pro standard URLs are public unless gated by Vercel Deployment Protection, Cloudflare Access (1-seat free WARP/service token on hotel PC), or firewall IP allowlist (Indonesian ISP IPs are typically dynamic unless static IP/WARP is used). |
+- [ ] **(vi) Production Secrets & Account Hygiene Verified:**
+  - Strong high-entropy `NEXTAUTH_SECRET` set in production (invalidating all pre-go-live sessions).
+  - Unused seeded accounts (`manajer`, `resepsionis`, `keuangan`, etc.) deactivated (`aktif = false`) via `scripts/secure-seed-accounts.ts --apply` and active accounts rotated to strong unique passwords.
+  - `ENCRYPTION_KEY` explicitly set, backed up in operator vault, and documented (never rotated without a re-encryption script).
+- [ ] **(vii) Hotel Tax (`PBJT`) Confirmed:** Written confirmation from the client's accountant / Bapenda Madiun on whether `0%` tax remains applicable or a `TaxConfig` percentage must be activated.
+
+*After all 7 gates pass: wipe dummy operational data on staging/prod per cut-over runbook, import the final Excel archive once (`diff = 0`), lock the Excel file as a **read-only historical archive**, and begin live operations.*
