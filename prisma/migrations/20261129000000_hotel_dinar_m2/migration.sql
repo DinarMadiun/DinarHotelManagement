@@ -1,12 +1,14 @@
--- Hotel Din.Ar — Milestone M2 Additive Schema Migration (PostgreSQL, Brief v3 + A1–A6 & D3–D6 Revisions)
--- Status: NOT RUN against any database. Test on a restored backup copy first and apply only after partner approval.
+-- Hotel Din.Ar — Milestone M2 Additive Schema Migration (PostgreSQL, Consolidated Work Order + Final Review)
+-- Status: NOT RUN against any database. Test on an empty scratch DB and a restored backup copy first.
 -- IMPORTANT (NON-IDEMPOTENT): Do NOT run this migration twice against the same database.
+-- Raw SQL workflow ONLY: NEVER mix with `prisma migrate deploy` or `prisma db push`.
 -- All TIMESTAMP(3) columns store UTC instants (evaluated in Asia/Jakarta WIB in application logic).
+-- All DOUBLE PRECISION money columns store whole-Rupiah integers rounded at calculation/IO boundaries.
 -- Zero PostgreSQL ENUM types are created or altered; all status/mode columns use TEXT + CHECK constraints.
 
 BEGIN;
 
--- 1. Additive settings & open-rule columns on Property + align cutOffHariBisnis default to '00:00' (A4, D6, R4, R5, R6)
+-- 1. Additive settings & open-rule columns on Property (A1, A2, A3, A4, D6, R4, R6)
 ALTER TABLE "Property"
   ALTER COLUMN "cutOffHariBisnis" SET DEFAULT '00:00',
   ADD COLUMN "rekeningTransfer" TEXT,
@@ -15,16 +17,14 @@ ALTER TABLE "Property"
   ADD COLUMN "childrenCountTowardOver2" BOOLEAN NOT NULL DEFAULT true,
   ADD COLUMN "maxGuestsPerRoom" INTEGER,
   ADD COLUMN "earlyCheckInFeePerHour" DOUBLE PRECISION NOT NULL DEFAULT 0,
-  ADD COLUMN "lateCheckOutMode" TEXT NOT NULL DEFAULT 'FLAT_PCT',
   ADD COLUMN "lateCheckOutPct" DOUBLE PRECISION NOT NULL DEFAULT 10,
-  ADD COLUMN "lateCheckOutGraceMinutes" INTEGER NOT NULL DEFAULT 0,
-  ADD COLUMN "lateCheckOutFullNightAfterHour" TEXT,
   ADD COLUMN "requireAddressForAllGuests" BOOLEAN NOT NULL DEFAULT false,
-  ADD COLUMN "invoiceNumberPrefix" TEXT NOT NULL DEFAULT 'BP',
   ADD COLUMN "bukuTamuPrefix" TEXT NOT NULL DEFAULT '',
   ADD COLUMN "bukuTamuZeroPad" INTEGER NOT NULL DEFAULT 0,
   ADD COLUMN "bukuTamuResetPeriod" TEXT NOT NULL DEFAULT 'YEARLY',
-  ADD COLUMN "bukuTamuStartingNumber" INTEGER NOT NULL DEFAULT 1;
+  ADD COLUMN "bukuTamuStartingNumber" INTEGER NOT NULL DEFAULT 1,
+  ADD COLUMN "setoranRumusMode" TEXT NOT NULL DEFAULT 'TUNAI_MIN_TUNAI_EXPENSE',
+  ADD COLUMN "kasAwalSetoran" DOUBLE PRECISION NOT NULL DEFAULT 0;
 
 ALTER TABLE "Property"
   ADD CONSTRAINT "Property_over2RateMode_check"
@@ -33,26 +33,85 @@ ALTER TABLE "Property"
     CHECK ("maxGuestsPerRoom" IS NULL OR "maxGuestsPerRoom" >= 1),
   ADD CONSTRAINT "Property_earlyCheckInFeePerHour_check"
     CHECK ("earlyCheckInFeePerHour" >= 0),
-  ADD CONSTRAINT "Property_lateCheckOutMode_check"
-    CHECK ("lateCheckOutMode" IN ('FLAT_PCT', 'HOURLY_PCT')),
   ADD CONSTRAINT "Property_lateCheckOutPct_check"
     CHECK ("lateCheckOutPct" >= 0),
-  ADD CONSTRAINT "Property_lateCheckOutGraceMinutes_check"
-    CHECK ("lateCheckOutGraceMinutes" >= 0),
   ADD CONSTRAINT "Property_bukuTamuZeroPad_check"
     CHECK ("bukuTamuZeroPad" >= 0 AND "bukuTamuZeroPad" <= 12),
   ADD CONSTRAINT "Property_bukuTamuResetPeriod_check"
     CHECK ("bukuTamuResetPeriod" IN ('YEARLY', 'MONTHLY', 'NEVER')),
   ADD CONSTRAINT "Property_bukuTamuStartingNumber_check"
-    CHECK ("bukuTamuStartingNumber" >= 1);
+    CHECK ("bukuTamuStartingNumber" >= 1),
+  ADD CONSTRAINT "Property_setoranRumusMode_check"
+    CHECK ("setoranRumusMode" IN ('TUNAI_MIN_TUNAI_EXPENSE', 'TUNAI_MIN_CASH_AND_PETTY_EXPENSE', 'TUNAI_GROSS')),
+  ADD CONSTRAINT "Property_kasAwalSetoran_check"
+    CHECK ("kasAwalSetoran" >= 0);
 
--- 2. Additive visit entity "Kunjungan" for 1..N room stays sharing ONE integer Buku Tamu No. & ONE UTAMA receipt (A1, A5, D3, D4)
+-- 2. Legacy Excel import tracking tables: ImportMappingTemplate & ImportBatch (C2a, C2d, Item 7)
+CREATE TABLE "ImportMappingTemplate" (
+  "id" TEXT NOT NULL,
+  "nama" TEXT NOT NULL,
+  "sheetName" TEXT,
+  "headerRowIndex" INTEGER NOT NULL DEFAULT 1,
+  "mappingJson" TEXT NOT NULL,
+  "createdById" TEXT,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "ImportMappingTemplate_pkey" PRIMARY KEY ("id"),
+  CONSTRAINT "ImportMappingTemplate_nama_key" UNIQUE ("nama"),
+  CONSTRAINT "ImportMappingTemplate_headerRowIndex_check" CHECK ("headerRowIndex" >= 1),
+  CONSTRAINT "ImportMappingTemplate_createdById_fkey"
+    FOREIGN KEY ("createdById") REFERENCES "User"("id")
+    ON DELETE SET NULL ON UPDATE CASCADE
+);
+
+CREATE TABLE "ImportBatch" (
+  "id" TEXT NOT NULL,
+  "fileHash" TEXT NOT NULL,
+  "sheetName" TEXT NOT NULL,
+  "mappingName" TEXT NOT NULL,
+  "userId" TEXT NOT NULL,
+  "totalRowsRead" INTEGER NOT NULL DEFAULT 0,
+  "importedRowCount" INTEGER NOT NULL DEFAULT 0,
+  "skippedDuplicateCount" INTEGER NOT NULL DEFAULT 0,
+  "needsReviewCount" INTEGER NOT NULL DEFAULT 0,
+  "summaryJson" TEXT NOT NULL,
+  "status" TEXT NOT NULL DEFAULT 'COMMITTED',
+  "rolledBackAt" TIMESTAMP(3),
+  "rolledBackById" TEXT,
+  "rollbackReason" TEXT,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "ImportBatch_pkey" PRIMARY KEY ("id"),
+  CONSTRAINT "ImportBatch_counts_nonnegative_check" CHECK (
+    "totalRowsRead" >= 0
+    AND "importedRowCount" >= 0
+    AND "skippedDuplicateCount" >= 0
+    AND "needsReviewCount" >= 0
+  ),
+  CONSTRAINT "ImportBatch_status_check" CHECK ("status" IN ('COMMITTED', 'ROLLED_BACK')),
+  CONSTRAINT "ImportBatch_rollback_fields_check" CHECK (
+    ("status" = 'COMMITTED' AND "rolledBackAt" IS NULL AND "rolledBackById" IS NULL AND "rollbackReason" IS NULL)
+    OR
+    ("status" = 'ROLLED_BACK' AND "rolledBackAt" IS NOT NULL AND "rolledBackById" IS NOT NULL AND "rollbackReason" IS NOT NULL AND length(btrim("rollbackReason")) > 0)
+  ),
+  CONSTRAINT "ImportBatch_userId_fkey"
+    FOREIGN KEY ("userId") REFERENCES "User"("id")
+    ON DELETE RESTRICT ON UPDATE CASCADE,
+  CONSTRAINT "ImportBatch_rolledBackById_fkey"
+    FOREIGN KEY ("rolledBackById") REFERENCES "User"("id")
+    ON DELETE RESTRICT ON UPDATE CASCADE
+);
+
+CREATE INDEX "ImportBatch_fileHash_sheetName_idx"
+  ON "ImportBatch"("fileHash", "sheetName");
+
+-- 3. Additive visit entity "Kunjungan" for 1..N room stays sharing ONE integer Buku Tamu No. & Visit Print View (A1, D3, D4, C2d)
 CREATE TABLE "Kunjungan" (
   "id" TEXT NOT NULL,
   "guestId" TEXT NOT NULL,
   "nomorBukuTamu" INTEGER,
   "bukuTamuPeriode" TEXT,
   "catatan" TEXT,
+  "importBatchId" TEXT,
   "createdById" TEXT,
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -62,6 +121,9 @@ CREATE TABLE "Kunjungan" (
   CONSTRAINT "Kunjungan_guestId_fkey"
     FOREIGN KEY ("guestId") REFERENCES "Guest"("id")
     ON DELETE RESTRICT ON UPDATE CASCADE,
+  CONSTRAINT "Kunjungan_importBatchId_fkey"
+    FOREIGN KEY ("importBatchId") REFERENCES "ImportBatch"("id")
+    ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT "Kunjungan_createdById_fkey"
     FOREIGN KEY ("createdById") REFERENCES "User"("id")
     ON DELETE SET NULL ON UPDATE CASCADE
@@ -70,14 +132,28 @@ CREATE TABLE "Kunjungan" (
 CREATE INDEX "Kunjungan_guestId_idx"
   ON "Kunjungan"("guestId");
 
--- Partial UNIQUE per period where integer nomorBukuTamu is not null (supports manual override & yearly/monthly/never reset)
+CREATE INDEX "Kunjungan_importBatchId_idx"
+  ON "Kunjungan"("importBatchId");
+
 CREATE UNIQUE INDEX "Kunjungan_bukuTamuPeriode_nomorBukuTamu_key"
   ON "Kunjungan"(COALESCE("bukuTamuPeriode", 'ALL'), "nomorBukuTamu")
   WHERE "nomorBukuTamu" IS NOT NULL;
 
--- 3. Additive columns on Reservation: nullable kunjunganId FK (A1, D4) & Late Check-Out Waiver audit fields (C2)
+-- 4. Additive columns on Guest, Reservation, Folio, FolioCharge, Payment (A1, C2, D3, C2d, Item 7)
+ALTER TABLE "Guest"
+  ADD COLUMN "importBatchId" TEXT;
+
+ALTER TABLE "Guest"
+  ADD CONSTRAINT "Guest_importBatchId_fkey"
+    FOREIGN KEY ("importBatchId") REFERENCES "ImportBatch"("id")
+    ON DELETE RESTRICT ON UPDATE CASCADE;
+
+CREATE INDEX "Guest_importBatchId_idx"
+  ON "Guest"("importBatchId");
+
 ALTER TABLE "Reservation"
   ADD COLUMN "kunjunganId" TEXT,
+  ADD COLUMN "importBatchId" TEXT,
   ADD COLUMN "lateCheckOutWaivedFee" DOUBLE PRECISION,
   ADD COLUMN "lateCheckOutWaivedReason" TEXT,
   ADD COLUMN "lateCheckOutWaivedAt" TIMESTAMP(3),
@@ -86,6 +162,9 @@ ALTER TABLE "Reservation"
 ALTER TABLE "Reservation"
   ADD CONSTRAINT "Reservation_kunjunganId_fkey"
     FOREIGN KEY ("kunjunganId") REFERENCES "Kunjungan"("id")
+    ON DELETE RESTRICT ON UPDATE CASCADE,
+  ADD CONSTRAINT "Reservation_importBatchId_fkey"
+    FOREIGN KEY ("importBatchId") REFERENCES "ImportBatch"("id")
     ON DELETE RESTRICT ON UPDATE CASCADE,
   ADD CONSTRAINT "Reservation_lateCheckOutWaived_check" CHECK (
     ("lateCheckOutWaivedFee" IS NULL AND "lateCheckOutWaivedReason" IS NULL AND "lateCheckOutWaivedAt" IS NULL AND "lateCheckOutWaivedById" IS NULL)
@@ -99,21 +178,63 @@ ALTER TABLE "Reservation"
 CREATE INDEX "Reservation_kunjunganId_idx"
   ON "Reservation"("kunjunganId");
 
--- 4. Additive paymentGroupId on Payment for multi-room Folio allocations (D3: e.g. 80.000 + 80.000 = 160.000)
+CREATE INDEX "Reservation_importBatchId_idx"
+  ON "Reservation"("importBatchId");
+
+ALTER TABLE "Folio"
+  ADD COLUMN "importBatchId" TEXT;
+
+ALTER TABLE "Folio"
+  ADD CONSTRAINT "Folio_importBatchId_fkey"
+    FOREIGN KEY ("importBatchId") REFERENCES "ImportBatch"("id")
+    ON DELETE RESTRICT ON UPDATE CASCADE;
+
+CREATE INDEX "Folio_importBatchId_idx"
+  ON "Folio"("importBatchId");
+
+ALTER TABLE "FolioCharge"
+  ADD COLUMN "importBatchId" TEXT;
+
+ALTER TABLE "FolioCharge"
+  ADD CONSTRAINT "FolioCharge_importBatchId_fkey"
+    FOREIGN KEY ("importBatchId") REFERENCES "ImportBatch"("id")
+    ON DELETE RESTRICT ON UPDATE CASCADE;
+
+CREATE INDEX "FolioCharge_importBatchId_idx"
+  ON "FolioCharge"("importBatchId");
+
 ALTER TABLE "Payment"
-  ADD COLUMN "paymentGroupId" TEXT;
+  ADD COLUMN "paymentGroupId" TEXT,
+  ADD COLUMN "importBatchId" TEXT;
+
+ALTER TABLE "Payment"
+  ADD CONSTRAINT "Payment_importBatchId_fkey"
+    FOREIGN KEY ("importBatchId") REFERENCES "ImportBatch"("id")
+    ON DELETE RESTRICT ON UPDATE CASCADE;
 
 CREATE INDEX "Payment_paymentGroupId_idx"
   ON "Payment"("paymentGroupId");
 
--- 5. Additive calculation-version marker on DailyClose so closed legacy rows are never recomputed or mixed silently (D6)
+CREATE INDEX "Payment_importBatchId_idx"
+  ON "Payment"("importBatchId");
+
+-- 5. Additive columns on DailyClose: calcVersion (D6) + Setoran & Selisih Kas (A3, Item 6)
 ALTER TABLE "DailyClose"
   ADD COLUMN "calcVersion" TEXT NOT NULL DEFAULT 'LEGACY_UTC_V1',
-  ADD COLUMN "cutOffJam" TEXT;
+  ADD COLUMN "cutOffJam" TEXT,
+  ADD COLUMN "kasDiharapkan" DOUBLE PRECISION,
+  ADD COLUMN "kasFisikHitung" DOUBLE PRECISION,
+  ADD COLUMN "selisihKas" DOUBLE PRECISION,
+  ADD COLUMN "catatanSetoran" TEXT;
 
 ALTER TABLE "DailyClose"
   ADD CONSTRAINT "DailyClose_calcVersion_check"
-    CHECK ("calcVersion" IN ('LEGACY_UTC_V1', 'WIB_CASH_V2'));
+    CHECK ("calcVersion" IN ('LEGACY_UTC_V1', 'WIB_CASH_V2')),
+  ADD CONSTRAINT "DailyClose_setoran_consistency_check" CHECK (
+    ("kasFisikHitung" IS NULL AND "kasDiharapkan" IS NULL AND "selisihKas" IS NULL)
+    OR
+    ("kasFisikHitung" IS NOT NULL AND "kasFisikHitung" >= 0 AND "kasDiharapkan" IS NOT NULL AND "selisihKas" IS NOT NULL)
+  );
 
 -- 6. Room-type level tariff table (single source of truth for stay pricing, R3)
 CREATE TABLE "RoomTypeTariff" (
@@ -141,7 +262,7 @@ CREATE TABLE "RoomTypeTariff" (
 CREATE INDEX "RoomTypeTariff_roomTypeId_berlakuSejak_idx"
   ON "RoomTypeTariff"("roomTypeId", "berlakuSejak" DESC);
 
--- 7. Generic row-locked sequential counter table (shared by INVOICE, BUKU_TAMU, and future non-staying visitors)
+-- 7. Row-locked sequential counter table for BUKU_TAMU (A1: digital Invoice removed)
 CREATE TABLE "SequenceCounter" (
   "counterKey" TEXT NOT NULL,
   "periodKey" TEXT NOT NULL,
@@ -151,88 +272,48 @@ CREATE TABLE "SequenceCounter" (
   CONSTRAINT "SequenceCounter_lastValue_check" CHECK ("lastValue" >= 0)
 );
 
--- 8. Immutable Invoice table: UTAMA unique per visit (kunjunganId) & reservation; TAMBAHAN unique per paymentId (A1, A2, D3, R5, R6)
-CREATE TABLE "Invoice" (
-  "id" TEXT NOT NULL,
-  "nomorInvoice" TEXT NOT NULL,
-  "periodeUrutan" TEXT NOT NULL,
-  "nomorUrut" INTEGER NOT NULL,
-  "jenis" TEXT NOT NULL DEFAULT 'UTAMA',
-  "status" TEXT NOT NULL DEFAULT 'ISSUED',
-  "tanggalTerbit" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  "kunjunganId" TEXT NOT NULL,
-  "reservationId" TEXT,
-  "folioId" TEXT NOT NULL,
-  "paymentId" TEXT,
-  "snapshotJson" TEXT NOT NULL,
-  "createdById" TEXT NOT NULL,
-  "voidReason" TEXT,
-  "voidedAt" TIMESTAMP(3),
-  "voidedById" TEXT,
-  "replacesInvoiceId" TEXT,
-  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+-- 8. Serverless DB login throttling & failed-login audit log (B3, Item 5: never stores unknown usernames verbatim)
+CREATE TABLE "LoginThrottle" (
+  "scopeKey" TEXT NOT NULL,
+  "scopeType" TEXT NOT NULL,
+  "failedCount" INTEGER NOT NULL DEFAULT 0,
+  "windowStartAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "lockedUntil" TIMESTAMP(3),
   "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT "Invoice_pkey" PRIMARY KEY ("id"),
-  CONSTRAINT "Invoice_nomorInvoice_key" UNIQUE ("nomorInvoice"),
-  CONSTRAINT "Invoice_periodeUrutan_nomorUrut_key" UNIQUE ("periodeUrutan", "nomorUrut"),
-  CONSTRAINT "Invoice_replacesInvoiceId_key" UNIQUE ("replacesInvoiceId"),
-  CONSTRAINT "Invoice_jenis_check" CHECK ("jenis" IN ('UTAMA', 'TAMBAHAN')),
-  CONSTRAINT "Invoice_tambahan_requires_paymentId_check"
-    CHECK ("jenis" = 'UTAMA' OR "paymentId" IS NOT NULL),
-  CONSTRAINT "Invoice_status_check" CHECK ("status" IN ('ISSUED', 'VOID')),
-  CONSTRAINT "Invoice_void_fields_check" CHECK (
-    ("status" = 'ISSUED' AND "voidReason" IS NULL AND "voidedAt" IS NULL AND "voidedById" IS NULL)
-    OR
-    ("status" = 'VOID' AND "voidReason" IS NOT NULL AND length(btrim("voidReason")) > 0 AND "voidedAt" IS NOT NULL AND "voidedById" IS NOT NULL)
-  ),
-  CONSTRAINT "Invoice_kunjunganId_fkey"
-    FOREIGN KEY ("kunjunganId") REFERENCES "Kunjungan"("id")
-    ON DELETE RESTRICT ON UPDATE CASCADE,
-  CONSTRAINT "Invoice_reservationId_fkey"
-    FOREIGN KEY ("reservationId") REFERENCES "Reservation"("id")
-    ON DELETE RESTRICT ON UPDATE CASCADE,
-  CONSTRAINT "Invoice_folioId_fkey"
-    FOREIGN KEY ("folioId") REFERENCES "Folio"("id")
-    ON DELETE RESTRICT ON UPDATE CASCADE,
-  CONSTRAINT "Invoice_paymentId_fkey"
-    FOREIGN KEY ("paymentId") REFERENCES "Payment"("id")
-    ON DELETE RESTRICT ON UPDATE CASCADE,
-  CONSTRAINT "Invoice_createdById_fkey"
-    FOREIGN KEY ("createdById") REFERENCES "User"("id")
-    ON DELETE RESTRICT ON UPDATE CASCADE,
-  CONSTRAINT "Invoice_voidedById_fkey"
-    FOREIGN KEY ("voidedById") REFERENCES "User"("id")
-    ON DELETE RESTRICT ON UPDATE CASCADE,
-  CONSTRAINT "Invoice_replacesInvoiceId_fkey"
-    FOREIGN KEY ("replacesInvoiceId") REFERENCES "Invoice"("id")
-    ON DELETE RESTRICT ON UPDATE CASCADE
+  CONSTRAINT "LoginThrottle_pkey" PRIMARY KEY ("scopeKey"),
+  CONSTRAINT "LoginThrottle_scopeType_check" CHECK ("scopeType" IN ('USERNAME', 'IP')),
+  CONSTRAINT "LoginThrottle_failedCount_check" CHECK ("failedCount" >= 0)
 );
 
--- UTAMA: at most ONE active ISSUED UTAMA receipt per visit (kunjunganId) and per reservation
-CREATE UNIQUE INDEX "Invoice_kunjunganId_utama_issued_key"
-  ON "Invoice"("kunjunganId")
-  WHERE "status" = 'ISSUED' AND "jenis" = 'UTAMA';
+CREATE TABLE "LoginAttemptLog" (
+  "id" TEXT NOT NULL,
+  "userId" TEXT,
+  "matchedUsername" TEXT,
+  "unknownUsernameHash" TEXT,
+  "unknownUsernameLen" INTEGER,
+  "success" BOOLEAN NOT NULL,
+  "failureReason" TEXT,
+  "ipAddress" TEXT,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "LoginAttemptLog_pkey" PRIMARY KEY ("id"),
+  CONSTRAINT "LoginAttemptLog_unknown_no_verbatim_check" CHECK (
+    ("userId" IS NOT NULL AND "unknownUsernameHash" IS NULL AND "unknownUsernameLen" IS NULL)
+    OR
+    ("userId" IS NULL AND "matchedUsername" IS NULL AND ("unknownUsernameLen" IS NULL OR "unknownUsernameLen" >= 0))
+  ),
+  CONSTRAINT "LoginAttemptLog_userId_fkey"
+    FOREIGN KEY ("userId") REFERENCES "User"("id")
+    ON DELETE SET NULL ON UPDATE CASCADE
+);
 
-CREATE UNIQUE INDEX "Invoice_reservationId_utama_issued_key"
-  ON "Invoice"("reservationId")
-  WHERE "status" = 'ISSUED' AND "jenis" = 'UTAMA' AND "reservationId" IS NOT NULL;
+CREATE INDEX "LoginAttemptLog_createdAt_idx"
+  ON "LoginAttemptLog"("createdAt" DESC);
 
--- TAMBAHAN: at most ONE active ISSUED TAMBAHAN receipt per paymentId (allows multiple TAMBAHAN receipts on one stay)
-CREATE UNIQUE INDEX "Invoice_paymentId_tambahan_issued_key"
-  ON "Invoice"("paymentId")
-  WHERE "status" = 'ISSUED' AND "jenis" = 'TAMBAHAN';
+CREATE INDEX "LoginAttemptLog_userId_createdAt_idx"
+  ON "LoginAttemptLog"("userId", "createdAt" DESC);
 
-CREATE INDEX "Invoice_kunjunganId_idx"
-  ON "Invoice"("kunjunganId");
-
-CREATE INDEX "Invoice_reservationId_idx"
-  ON "Invoice"("reservationId");
-
-CREATE INDEX "Invoice_folioId_idx"
-  ON "Invoice"("folioId");
-
-CREATE INDEX "Invoice_paymentId_idx"
-  ON "Invoice"("paymentId");
+CREATE INDEX "LoginAttemptLog_unknownUsernameHash_createdAt_idx"
+  ON "LoginAttemptLog"("unknownUsernameHash", "createdAt" DESC);
 
 -- 9. Singleton "Kunci Keuangan" configuration & server-validated 15-min unlock sessions (R8, C1)
 CREATE TABLE "FinancialSecurityConfig" (
