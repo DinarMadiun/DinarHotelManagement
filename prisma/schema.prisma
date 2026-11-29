@@ -24,17 +24,18 @@ model User {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  auditLogs      AuditLog[]
-  dailyCloses    DailyClose[]
-  expenses       Expense[]
-  folioCharges   FolioCharge[]
-  payments       Payment[]
-  reservations   Reservation[]
-  expenseApprovals Expense[]    @relation("ApprovedBy")
-  createdRoomTypeTariffs RoomTypeTariff[]
-  createdInvoices Invoice[]     @relation("InvoiceCreatedBy")
-  voidedInvoices  Invoice[]     @relation("InvoiceVoidedBy")
-  waivedLateCheckOuts Reservation[] @relation("LateCheckOutWaivedBy")
+  auditLogs               AuditLog[]
+  dailyCloses             DailyClose[]
+  expenses                Expense[]
+  folioCharges            FolioCharge[]
+  payments                Payment[]
+  reservations            Reservation[]
+  expenseApprovals        Expense[]                 @relation("ApprovedBy")
+  createdKunjungan        Kunjungan[]               @relation("KunjunganCreatedBy")
+  createdRoomTypeTariffs  RoomTypeTariff[]
+  createdInvoices         Invoice[]                 @relation("InvoiceCreatedBy")
+  voidedInvoices          Invoice[]                 @relation("InvoiceVoidedBy")
+  waivedLateCheckOuts     Reservation[]             @relation("LateCheckOutWaivedBy")
   updatedFinancialConfigs FinancialSecurityConfig[]
   financialUnlockSessions FinancialUnlockSession[]
 }
@@ -43,7 +44,7 @@ model AuditLog {
   id         String   @id @default(uuid())
   userId     String
   user       User     @relation(fields: [userId], references: [id])
-  aksi       String   // CREATE, UPDATE, DELETE, VOID, LOGIN, CLOSE_DAY, REOPEN_DAY
+  aksi       String   // CREATE, UPDATE, DELETE, VOID, LOGIN, CLOSE_DAY, REOPEN_DAY, UNLOCK, FAIL, EXPIRE, WAIVE
   entitas    String   // Nama tabel/model
   entitasId  String?
   dataBefore String?  // JSON
@@ -56,18 +57,18 @@ model AuditLog {
 // ==================== EPIC 1: Setup Properti ====================
 
 model Property {
-  id              String   @id @default(uuid())
-  nama            String
-  alamat          String?
-  kota            String?
-  provinsi        String?
-  zonaWaktu       String   @default("Asia/Jakarta") // WIB
-  jamCheckIn      String   @default("14:00")
-  jamCheckOut     String   @default("12:00")
-  cutOffHariBisnis String  @default("06:00")
-  mataUang        String   @default("IDR")
-  telepon         String?
-  email           String?
+  id                             String   @id @default(uuid())
+  nama                           String
+  alamat                         String?
+  kota                           String?
+  provinsi                       String?
+  zonaWaktu                      String   @default("Asia/Jakarta") // WIB
+  jamCheckIn                     String   @default("14:00")
+  jamCheckOut                    String   @default("12:00")
+  cutOffHariBisnis               String   @default("00:00") // WIB HH:mm business-day cut-off (A4)
+  mataUang                       String   @default("IDR")
+  telepon                        String?
+  email                          String?
   rekeningTransfer               String?
   namaPenandatangan              String?
   over2RateMode                  String   @default("REPLACEMENT") // REPLACEMENT, SURCHARGE
@@ -83,9 +84,9 @@ model Property {
   bukuTamuPrefix                 String   @default("")
   bukuTamuZeroPad                Int      @default(0)
   bukuTamuResetPeriod            String   @default("YEARLY") // YEARLY, MONTHLY, NEVER
-  bukuTamuStartingNumber         Int      @default(1)
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  bukuTamuStartingNumber         Int      @default(1) // Applies only when counter row for period is first created
+  createdAt                      DateTime @default(now())
+  updatedAt                      DateTime @updatedAt
 }
 
 model RoomType {
@@ -135,14 +136,14 @@ model Room {
 }
 
 model TaxConfig {
-  id              String   @id @default(uuid())
-  pajakDaerahPct  Float    @default(10.0)
-  serviceChargePct Float   @default(10.0)
-  modeHarga       String   @default("EXCLUSIVE") // INCLUSIVE, EXCLUSIVE
-  berlakuSejak    DateTime @default(now())
-  aktif           Boolean  @default(true)
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  id               String   @id @default(uuid())
+  pajakDaerahPct   Float    @default(10.0)
+  serviceChargePct Float    @default(10.0)
+  modeHarga        String   @default("EXCLUSIVE") // INCLUSIVE, EXCLUSIVE
+  berlakuSejak     DateTime @default(now())
+  aktif            Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 }
 
 // ==================== EPIC 2: Manajemen Tarif ====================
@@ -164,15 +165,15 @@ model RatePlan {
 }
 
 model RateCalendar {
-  id           String   @id @default(uuid())
-  ratePlanId   String
-  ratePlan     RatePlan @relation(fields: [ratePlanId], references: [id])
-  tanggal      DateTime
-  kelasMusim   String   @default("NORMAL") // NORMAL, WEEKEND, HIGH_SEASON, LIBUR
+  id            String   @id @default(uuid())
+  ratePlanId    String
+  ratePlan      RatePlan @relation(fields: [ratePlanId], references: [id])
+  tanggal       DateTime
+  kelasMusim    String   @default("NORMAL") // NORMAL, WEEKEND, HIGH_SEASON, LIBUR
   tarifOverride Float?
-  aktif        Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  aktif         Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   @@unique([ratePlanId, tanggal])
 }
@@ -197,13 +198,35 @@ model Guest {
   updatedAt          DateTime @updatedAt
 
   reservations Reservation[]
+  kunjungan    Kunjungan[]
 }
 
 // ==================== EPIC 4: Reservasi & Front Desk ====================
 
+// Additive visit entity grouping 1..N room reservations into ONE Buku Tamu No. & ONE UTAMA receipt (A1, A5)
+model Kunjungan {
+  id              String   @id @default(uuid())
+  guestId         String
+  guest           Guest    @relation(fields: [guestId], references: [id])
+  nomorBukuTamu   Int?     // Integer running number; formatted at display time ("-" when null)
+  bukuTamuPeriode String?  // Active reset period ('2026', '202611', 'ALL'); partial unique in SQL
+  catatan         String?
+  createdById     String?
+  createdBy       User?    @relation("KunjunganCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  reservations Reservation[]
+  invoices     Invoice[]
+
+  @@index([guestId])
+}
+
 model Reservation {
   id              String    @id @default(uuid())
   kodeBooking     String    @unique @default(uuid())
+  kunjunganId     String?
+  kunjungan       Kunjungan? @relation(fields: [kunjunganId], references: [id])
   guestId         String
   guest           Guest     @relation(fields: [guestId], references: [id])
   roomId          String?
@@ -218,11 +241,11 @@ model Reservation {
   jumlahAnak      Int       @default(0)
   
   // Snapshot tarif
-  tarifPerMalam   Float
-  totalTarif      Float
-  totalPajak      Float     @default(0)
-  totalServiceCharge Float  @default(0)
-  totalKeseluruhan Float    @default(0)
+  tarifPerMalam      Float
+  totalTarif         Float
+  totalPajak         Float     @default(0)
+  totalServiceCharge Float     @default(0)
+  totalKeseluruhan   Float     @default(0)
   
   sumberBooking   String    @default("WALK_IN") // WALK_IN, TELEPON_WA, OTA_TRAVELOKA, OTA_BOOKING, OTA_AGODA, OTA_TIKET, LANGSUNG, KORPORAT
   namaOta         String?
@@ -249,11 +272,7 @@ model Reservation {
   actualCheckIn   DateTime?
   actualCheckOut  DateTime?
 
-  // Buku Tamu No. (Q1: per stay, plain running number by default, partial unique per period in SQL)
-  nomorBukuTamu   String?
-  bukuTamuPeriode String?
-
-  // Late check-out waiver audit fields (Addition 2: listed only in locked financial section)
+  // Late check-out waiver audit fields (stripped at field level unless "Kunci Keuangan" is unlocked)
   lateCheckOutWaivedFee    Float?
   lateCheckOutWaivedReason String?
   lateCheckOutWaivedAt     DateTime?
@@ -267,6 +286,8 @@ model Reservation {
 
   folio    Folio?
   invoices Invoice[]
+
+  @@index([kunjunganId])
 }
 
 // ==================== EPIC 5: Folio & Kasir ====================
@@ -297,36 +318,44 @@ model SequenceCounter {
   @@id([counterKey, periodKey])
 }
 
-// Partial unique indexes on (reservationId, jenis) WHERE status = 'ISSUED' and
-// (folioId, jenis) WHERE status = 'ISSUED' are enforced in SQL migration.
+// Partial unique indexes in SQL migration:
+// - UTAMA: UNIQUE (kunjunganId) WHERE status = 'ISSUED' AND jenis = 'UTAMA'
+//          + UNIQUE (reservationId) WHERE status = 'ISSUED' AND jenis = 'UTAMA' AND reservationId IS NOT NULL
+// - TAMBAHAN: UNIQUE (paymentId) WHERE status = 'ISSUED' AND jenis = 'TAMBAHAN'
 model Invoice {
-  id                String    @id @default(uuid())
-  nomorInvoice      String    @unique
+  id                String       @id @default(uuid())
+  nomorInvoice      String       @unique
   periodeUrutan     String
   nomorUrut         Int
-  jenis             String    @default("UTAMA") // UTAMA, TAMBAHAN
-  status            String    @default("ISSUED") // ISSUED, VOID
-  tanggalTerbit     DateTime  @default(now())
-  reservationId     String
-  reservation       Reservation @relation(fields: [reservationId], references: [id])
+  jenis             String       @default("UTAMA") // UTAMA, TAMBAHAN
+  status            String       @default("ISSUED") // ISSUED, VOID
+  tanggalTerbit     DateTime     @default(now())
+  kunjunganId       String
+  kunjungan         Kunjungan    @relation(fields: [kunjunganId], references: [id])
+  reservationId     String?
+  reservation       Reservation? @relation(fields: [reservationId], references: [id])
   folioId           String
-  folio             Folio       @relation(fields: [folioId], references: [id])
+  folio             Folio        @relation(fields: [folioId], references: [id])
+  paymentId         String?
+  payment           Payment?     @relation(fields: [paymentId], references: [id])
   snapshotJson      String
   createdById       String
-  createdBy         User        @relation("InvoiceCreatedBy", fields: [createdById], references: [id])
+  createdBy         User         @relation("InvoiceCreatedBy", fields: [createdById], references: [id])
   voidReason        String?
   voidedAt          DateTime?
   voidedById        String?
-  voidedBy          User?       @relation("InvoiceVoidedBy", fields: [voidedById], references: [id])
-  replacesInvoiceId String?     @unique
-  replacesInvoice   Invoice?    @relation("InvoiceReplacement", fields: [replacesInvoiceId], references: [id])
-  replacedByInvoice Invoice?    @relation("InvoiceReplacement")
-  createdAt         DateTime  @default(now())
-  updatedAt         DateTime  @updatedAt
+  voidedBy          User?        @relation("InvoiceVoidedBy", fields: [voidedById], references: [id])
+  replacesInvoiceId String?      @unique
+  replacesInvoice   Invoice?     @relation("InvoiceReplacement", fields: [replacesInvoiceId], references: [id])
+  replacedByInvoice Invoice?     @relation("InvoiceReplacement")
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
 
   @@unique([periodeUrutan, nomorUrut])
+  @@index([kunjunganId])
   @@index([reservationId])
   @@index([folioId])
+  @@index([paymentId])
 }
 
 // Singleton "Kunci Keuangan" & server-validated 15-minute unlock sessions (R8)
@@ -358,7 +387,7 @@ model FolioCharge {
   folioId         String
   folio           Folio    @relation(fields: [folioId], references: [id])
   tanggal         DateTime
-  kategori        String   // KAMAR, LAUNDRY, MAKAN, PARKIR, MINIBAR, LAINNYA
+  kategori        String   // KAMAR, LAUNDRY, MAKAN, PARKIR, MINIBAR, LAINNYA, PENYESUAIAN
   deskripsi       String
   nominal         Float
   pajak           Float    @default(0)
@@ -374,21 +403,23 @@ model FolioCharge {
 }
 
 model Payment {
-  id            String   @id @default(uuid())
-  folioId       String
-  folio         Folio    @relation(fields: [folioId], references: [id])
-  tanggal       DateTime
-  metode        String   // TUNAI, TRANSFER, QRIS, KARTU_KREDIT, KARTU_DEBIT, DIBAYAR_OTA, DEPOSIT
-  nominal       Float
-  keterangan    String?
+  id             String   @id @default(uuid())
+  folioId        String
+  folio          Folio    @relation(fields: [folioId], references: [id])
+  tanggal        DateTime
+  metode         String   // TUNAI, TRANSFER, REDDOORZ, QRIS, KARTU_KREDIT, KARTU_DEBIT, DIBAYAR_OTA, DEPOSIT
+  nominal        Float
+  keterangan     String?
   nomorReferensi String?
-  isVoid        Boolean  @default(false)
-  alasanVoid    String?
-  voidAt        DateTime?
-  createdById   String?
-  createdBy     User?    @relation(fields: [createdById], references: [id])
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  isVoid         Boolean  @default(false)
+  alasanVoid     String?
+  voidAt         DateTime?
+  createdById    String?
+  createdBy      User?    @relation(fields: [createdById], references: [id])
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  invoices Invoice[]
 }
 
 // ==================== EPIC 6: Pengeluaran Operasional ====================

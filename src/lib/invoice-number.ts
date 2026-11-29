@@ -14,8 +14,10 @@ export interface StoredInvoiceRecord {
   jenis: InvoiceJenis
   status: InvoiceStatus
   tanggalTerbit: Date
-  reservationId: string
+  kunjunganId: string
+  reservationId: string | null
   folioId: string
+  paymentId: string | null
   snapshotJson: string
   createdById: string
   voidReason: string | null
@@ -25,8 +27,10 @@ export interface StoredInvoiceRecord {
 }
 
 export interface IssueInvoiceInput {
-  reservationId: string
+  kunjunganId: string
+  reservationId?: string | null
   folioId: string
+  paymentId?: string | null
   jenis?: InvoiceJenis
   createdById: string
   snapshotJson: string
@@ -53,40 +57,50 @@ export interface BukuTamuFormatOptions {
   zeroPad?: number
 }
 
-export interface AssignBukuTamuInput {
-  reservationId: string
+export interface AssignVisitBukuTamuInput {
+  kunjunganId: string
   checkInAt: Date
   resetPeriod?: BukuTamuResetPeriod
   startingNumber?: number
-  prefix?: string
-  zeroPad?: number
-  manualOverride?: string | null
+  manualOverride?: number | null
 }
 
-export interface AssignBukuTamuResult {
-  nomorBukuTamu: string
+export interface AssignVisitBukuTamuResult {
+  nomorBukuTamu: number
   bukuTamuPeriode: string
   isManualOverride: boolean
 }
 
+export interface VisitBukuTamuState {
+  nomorBukuTamu: number
+  bukuTamuPeriode: string
+}
+
 export interface LockedSequenceTransactionContext {
-  findIssuedInvoice(reservationId: string, jenis: InvoiceJenis): Promise<StoredInvoiceRecord | null>
-  findLatestVoidedInvoice(
-    reservationId: string,
+  findIssuedUtamaByVisit(kunjunganId: string): Promise<StoredInvoiceRecord | null>
+  findIssuedTambahanByPayment(paymentId: string): Promise<StoredInvoiceRecord | null>
+  findLatestUnreplacedVoidedInvoice(params: {
+    kunjunganId: string
     jenis: InvoiceJenis
-  ): Promise<StoredInvoiceRecord | null>
-  incrementCounter(counterKey: string, periodKey: string, minStartValue?: number): Promise<number>
+    paymentId?: string | null
+  }): Promise<StoredInvoiceRecord | null>
+  incrementCounter(
+    counterKey: string,
+    periodKey: string,
+    initialStartValue?: number
+  ): Promise<number>
   advanceCounterFloor(counterKey: string, periodKey: string, floorValue: number): Promise<void>
   insertInvoice(record: Omit<StoredInvoiceRecord, 'id'>): Promise<StoredInvoiceRecord>
+  getVisitBukuTamu(kunjunganId: string): Promise<VisitBukuTamuState | null>
   isBukuTamuTaken(
     bukuTamuPeriode: string,
-    nomorBukuTamu: string,
-    excludeReservationId: string
+    nomorBukuTamu: number,
+    excludeKunjunganId: string
   ): Promise<boolean>
-  saveReservationBukuTamu(
-    reservationId: string,
+  saveVisitBukuTamu(
+    kunjunganId: string,
     bukuTamuPeriode: string,
-    nomorBukuTamu: string
+    nomorBukuTamu: number
   ): Promise<void>
 }
 
@@ -114,12 +128,15 @@ export function formatInvoiceNumber(
 }
 
 /**
- * Formats "Buku Tamu No." — plain running number ("1", "2", "3") by default.
+ * Formats an integer "Buku Tamu No." at display time ("-" when null/undefined, plain "1", "2" by default).
  */
-export function formatBukuTamuNumber(
-  sequenceValue: number,
+export function formatBukuTamuDisplay(
+  sequenceValue: number | null | undefined,
   options?: BukuTamuFormatOptions
 ): string {
+  if (sequenceValue === null || sequenceValue === undefined) {
+    return '-'
+  }
   if (!Number.isInteger(sequenceValue) || sequenceValue < 1) {
     throw new Error(`Invalid Buku Tamu sequence number: ${sequenceValue}`)
   }
@@ -128,6 +145,13 @@ export function formatBukuTamuNumber(
   const digits =
     zeroPad > 0 ? String(sequenceValue).padStart(zeroPad, '0') : String(sequenceValue)
   return `${prefix}${digits}`
+}
+
+export function formatBukuTamuNumber(
+  sequenceValue: number,
+  options?: BukuTamuFormatOptions
+): string {
+  return formatBukuTamuDisplay(sequenceValue, options)
 }
 
 export function getWibYearMonthPeriod(instant: Date): string {
@@ -151,21 +175,40 @@ export function getBukuTamuPeriodKey(
 }
 
 /**
- * Issues a sequential UTAMA or TAMBAHAN invoice, or returns the existing ISSUED invoice marked 'SALINAN'.
+ * Issues a sequential UTAMA (unique per visit/kunjunganId) or TAMBAHAN (unique per paymentId)
+ * invoice, or returns the existing ISSUED invoice marked 'SALINAN' without mutating stored data.
  */
 export async function issueOrReprintInvoiceRecord(
   store: LockedInvoiceStore,
   input: IssueInvoiceInput
 ): Promise<IssueOrReprintResult> {
-  const issuedAt = input.issuedAt ?? new Date()
+  const kunjunganId = input.kunjunganId?.trim()
+  if (!kunjunganId) {
+    throw new Error('kunjunganId is required to issue an invoice')
+  }
+
   const jenis: InvoiceJenis = input.jenis ?? 'UTAMA'
+  const paymentId = input.paymentId?.trim() || null
+  if (jenis === 'TAMBAHAN' && !paymentId) {
+    throw new Error('paymentId is required when issuing a TAMBAHAN invoice')
+  }
+
+  const issuedAt = input.issuedAt ?? new Date()
   const prefix = input.prefix ?? 'BP'
   const periodeUrutan = getWibYearMonthPeriod(issuedAt)
+  const targetLockKey =
+    jenis === 'UTAMA'
+      ? `visit-inv:${kunjunganId}:UTAMA`
+      : `pay-inv:${paymentId}:TAMBAHAN`
 
   return store.runLockedTransaction(
-    [`res:${input.reservationId}:${jenis}`, `seq:INVOICE:${periodeUrutan}`],
+    [targetLockKey, `seq:INVOICE:${periodeUrutan}`],
     async (ctx) => {
-      const existingIssued = await ctx.findIssuedInvoice(input.reservationId, jenis)
+      const existingIssued =
+        jenis === 'UTAMA'
+          ? await ctx.findIssuedUtamaByVisit(kunjunganId)
+          : await ctx.findIssuedTambahanByPayment(paymentId!)
+
       if (existingIssued) {
         return {
           invoice: existingIssued,
@@ -174,7 +217,12 @@ export async function issueOrReprintInvoiceRecord(
         }
       }
 
-      const latestVoided = await ctx.findLatestVoidedInvoice(input.reservationId, jenis)
+      const latestVoided = await ctx.findLatestUnreplacedVoidedInvoice({
+        kunjunganId,
+        jenis,
+        paymentId,
+      })
+
       const nomorUrut = await ctx.incrementCounter('INVOICE', periodeUrutan, 1)
 
       if (input.simulateFailureAfterLock) {
@@ -189,8 +237,10 @@ export async function issueOrReprintInvoiceRecord(
         jenis,
         status: 'ISSUED',
         tanggalTerbit: issuedAt,
-        reservationId: input.reservationId,
+        kunjunganId,
+        reservationId: input.reservationId ?? null,
         folioId: input.folioId,
+        paymentId,
         snapshotJson: input.snapshotJson,
         createdById: input.createdById,
         voidReason: null,
@@ -209,78 +259,69 @@ export async function issueOrReprintInvoiceRecord(
 }
 
 /**
- * Auto-assigns or manually overrides "Buku Tamu No." per stay using the generic SequenceCounter.
- * - Starts at startingNumber (default 1) so numbering continues from the physical/Excel book.
- * - Rejects duplicate numbers within the active period.
- * - Advances the sequence floor on numeric manual override so numbers are never reused.
+ * Auto-assigns or manually overrides integer "Buku Tamu No." on a Kunjungan (visit):
+ * - Multi-room visits ("15.17") share ONE Kunjungan and therefore ONE Buku Tamu No.
+ * - startingNumber applies ONLY when the SequenceCounter row for the period is first created.
+ * - Manual integer override checks duplicates in the active period and advances the counter floor.
  */
-export async function assignBukuTamuNumber(
+export async function assignVisitBukuTamuNumber(
   store: LockedInvoiceStore,
-  input: AssignBukuTamuInput
-): Promise<AssignBukuTamuResult> {
+  input: AssignVisitBukuTamuInput
+): Promise<AssignVisitBukuTamuResult> {
+  const kunjunganId = input.kunjunganId?.trim()
+  if (!kunjunganId) {
+    throw new Error('kunjunganId is required to assign Buku Tamu No.')
+  }
+
   const resetPeriod = input.resetPeriod ?? 'YEARLY'
   const startingNumber = Math.max(1, Math.trunc(input.startingNumber ?? 1))
   const bukuTamuPeriode = getBukuTamuPeriodKey(input.checkInAt, resetPeriod)
-  const rawManual = typeof input.manualOverride === 'string' ? input.manualOverride.trim() : ''
+  const hasManualOverride = input.manualOverride !== undefined && input.manualOverride !== null
 
   return store.runLockedTransaction(
-    [`seq:BUKU_TAMU:${bukuTamuPeriode}`, `res-bt:${input.reservationId}`],
+    [`seq:BUKU_TAMU:${bukuTamuPeriode}`, `visit-bt:${kunjunganId}`],
     async (ctx) => {
-      if (rawManual) {
-        if (/[\r\n]/.test(rawManual) || rawManual.length > 50) {
-          throw new Error('Nomor Buku Tamu tidak valid.')
+      if (hasManualOverride) {
+        const manualVal = input.manualOverride as number
+        if (!Number.isSafeInteger(manualVal) || manualVal < 1) {
+          throw new Error('Nomor Buku Tamu harus berupa bilangan bulat positif.')
         }
-        const taken = await ctx.isBukuTamuTaken(
-          bukuTamuPeriode,
-          rawManual,
-          input.reservationId
-        )
+
+        const taken = await ctx.isBukuTamuTaken(bukuTamuPeriode, manualVal, kunjunganId)
         if (taken) {
           throw new Error(
-            `Nomor Buku Tamu "${rawManual}" sudah digunakan pada periode ${bukuTamuPeriode}.`
+            `Nomor Buku Tamu "${manualVal}" sudah digunakan pada periode ${bukuTamuPeriode}.`
           )
         }
 
-        const trailingDigits = /(\d+)$/.exec(rawManual)
-        if (trailingDigits) {
-          const numericVal = Number(trailingDigits[1])
-          if (Number.isSafeInteger(numericVal) && numericVal >= 1) {
-            await ctx.advanceCounterFloor('BUKU_TAMU', bukuTamuPeriode, numericVal)
-          }
-        }
-
-        await ctx.saveReservationBukuTamu(input.reservationId, bukuTamuPeriode, rawManual)
+        await ctx.advanceCounterFloor('BUKU_TAMU', bukuTamuPeriode, manualVal)
+        await ctx.saveVisitBukuTamu(kunjunganId, bukuTamuPeriode, manualVal)
         return {
-          nomorBukuTamu: rawManual,
+          nomorBukuTamu: manualVal,
           bukuTamuPeriode,
           isManualOverride: true,
         }
       }
 
-      // Auto-assign next unused number >= startingNumber
-      let nomorBukuTamu = ''
+      // If this visit already has a Buku Tamu No. (e.g. 2nd room of a multi-room visit), reuse it
+      const existing = await ctx.getVisitBukuTamu(kunjunganId)
+      if (existing) {
+        return {
+          nomorBukuTamu: existing.nomorBukuTamu,
+          bukuTamuPeriode: existing.bukuTamuPeriode,
+          isManualOverride: false,
+        }
+      }
+
+      // Auto-assign next unused integer; startingNumber applies ONLY if counter row does not exist yet
+      let nextSeq = 0
       do {
-        const nextSeq = await ctx.incrementCounter(
-          'BUKU_TAMU',
-          bukuTamuPeriode,
-          startingNumber
-        )
-        nomorBukuTamu = formatBukuTamuNumber(nextSeq, {
-          prefix: input.prefix,
-          zeroPad: input.zeroPad,
-        })
-      } while (
-        await ctx.isBukuTamuTaken(bukuTamuPeriode, nomorBukuTamu, input.reservationId)
-      )
+        nextSeq = await ctx.incrementCounter('BUKU_TAMU', bukuTamuPeriode, startingNumber)
+      } while (await ctx.isBukuTamuTaken(bukuTamuPeriode, nextSeq, kunjunganId))
 
-      await ctx.saveReservationBukuTamu(
-        input.reservationId,
-        bukuTamuPeriode,
-        nomorBukuTamu
-      )
-
+      await ctx.saveVisitBukuTamu(kunjunganId, bukuTamuPeriode, nextSeq)
       return {
-        nomorBukuTamu,
+        nomorBukuTamu: nextSeq,
         bukuTamuPeriode,
         isManualOverride: false,
       }
@@ -289,7 +330,7 @@ export async function assignBukuTamuNumber(
 }
 
 /**
- * Production PostgreSQL/Prisma store backed by generic "SequenceCounter".
+ * Production PostgreSQL/Prisma store backed by generic "SequenceCounter" and "Kunjungan".
  */
 export function createPrismaLockedInvoiceStore(prisma: PrismaClient): LockedInvoiceStore {
   return {
@@ -298,30 +339,41 @@ export function createPrismaLockedInvoiceStore(prisma: PrismaClient): LockedInvo
       fn: (ctx: LockedSequenceTransactionContext) => Promise<T>
     ): Promise<T> {
       return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-        for (const key of [...lockKeys].sort()) {
+        for (const key of Array.from(new Set(lockKeys)).sort()) {
           await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`
         }
 
         const ctx: LockedSequenceTransactionContext = {
-          async findIssuedInvoice(reservationId, jenis) {
+          async findIssuedUtamaByVisit(kunjunganId) {
             return tx.invoice.findFirst({
-              where: { reservationId, jenis, status: 'ISSUED' },
+              where: { kunjunganId, jenis: 'UTAMA', status: 'ISSUED' },
             }) as Promise<StoredInvoiceRecord | null>
           },
-          async findLatestVoidedInvoice(reservationId, jenis) {
+          async findIssuedTambahanByPayment(paymentId) {
             return tx.invoice.findFirst({
-              where: { reservationId, jenis, status: 'VOID' },
+              where: { paymentId, jenis: 'TAMBAHAN', status: 'ISSUED' },
+            }) as Promise<StoredInvoiceRecord | null>
+          },
+          async findLatestUnreplacedVoidedInvoice({ kunjunganId, jenis, paymentId }) {
+            return tx.invoice.findFirst({
+              where: {
+                jenis,
+                status: 'VOID',
+                replacedByInvoice: null,
+                ...(jenis === 'UTAMA' ? { kunjunganId } : { paymentId: paymentId ?? undefined }),
+              },
               orderBy: { nomorUrut: 'desc' },
             }) as Promise<StoredInvoiceRecord | null>
           },
-          async incrementCounter(counterKey, periodKey, minStartValue = 1) {
-            const start = Math.max(1, Math.trunc(minStartValue))
+          async incrementCounter(counterKey, periodKey, initialStartValue = 1) {
+            const initialStart = Math.max(1, Math.trunc(initialStartValue))
+            // initialStart applies ONLY when the row for (counterKey, periodKey) is first inserted
             const rows = await tx.$queryRaw<Array<{ lastValue: number }>>`
               INSERT INTO "SequenceCounter" ("counterKey", "periodKey", "lastValue", "updatedAt")
-              VALUES (${counterKey}, ${periodKey}, ${start}, CURRENT_TIMESTAMP)
+              VALUES (${counterKey}, ${periodKey}, ${initialStart}, CURRENT_TIMESTAMP)
               ON CONFLICT ("counterKey", "periodKey")
               DO UPDATE SET
-                "lastValue" = GREATEST("SequenceCounter"."lastValue" + 1, ${start}),
+                "lastValue" = "SequenceCounter"."lastValue" + 1,
                 "updatedAt" = CURRENT_TIMESTAMP
               RETURNING "lastValue"
             `
@@ -343,20 +395,38 @@ export function createPrismaLockedInvoiceStore(prisma: PrismaClient): LockedInvo
               data: record,
             }) as Promise<StoredInvoiceRecord>
           },
-          async isBukuTamuTaken(bukuTamuPeriode, nomorBukuTamu, excludeReservationId) {
-            const found = await tx.reservation.findFirst({
+          async getVisitBukuTamu(kunjunganId) {
+            const visit = await tx.kunjungan.findUnique({
+              where: { id: kunjunganId },
+              select: { nomorBukuTamu: true, bukuTamuPeriode: true },
+            })
+            if (
+              !visit ||
+              visit.nomorBukuTamu === null ||
+              visit.nomorBukuTamu === undefined ||
+              !visit.bukuTamuPeriode
+            ) {
+              return null
+            }
+            return {
+              nomorBukuTamu: visit.nomorBukuTamu,
+              bukuTamuPeriode: visit.bukuTamuPeriode,
+            }
+          },
+          async isBukuTamuTaken(bukuTamuPeriode, nomorBukuTamu, excludeKunjunganId) {
+            const found = await tx.kunjungan.findFirst({
               where: {
                 bukuTamuPeriode,
                 nomorBukuTamu,
-                id: { not: excludeReservationId },
+                id: { not: excludeKunjunganId },
               },
               select: { id: true },
             })
             return Boolean(found)
           },
-          async saveReservationBukuTamu(reservationId, bukuTamuPeriode, nomorBukuTamu) {
-            await tx.reservation.update({
-              where: { id: reservationId },
+          async saveVisitBukuTamu(kunjunganId, bukuTamuPeriode, nomorBukuTamu) {
+            await tx.kunjungan.update({
+              where: { id: kunjunganId },
               data: { bukuTamuPeriode, nomorBukuTamu },
             })
           },
@@ -390,7 +460,7 @@ export function createPrismaLockedInvoiceStore(prisma: PrismaClient): LockedInvo
 export function createInMemoryLockedInvoiceStore(): LockedInvoiceStore {
   const counters = new Map<string, number>()
   const invoices = new Map<string, StoredInvoiceRecord>()
-  const bukuTamuByReservation = new Map<string, { periode: string; nomor: string }>()
+  const bukuTamuByVisit = new Map<string, VisitBukuTamuState>()
   const lockQueues = new Map<string, Promise<void>>()
 
   async function withSingleLock<T>(key: string, work: () => Promise<T>): Promise<T> {
@@ -430,15 +500,15 @@ export function createInMemoryLockedInvoiceStore(): LockedInvoiceStore {
       return withSortedLocks(lockKeys, async () => {
         const snapshotCounters = new Map(counters)
         const snapshotInvoices = new Map(invoices)
-        const snapshotBukuTamu = new Map(bukuTamuByReservation)
+        const snapshotBukuTamu = new Map(bukuTamuByVisit)
 
         try {
           const ctx: LockedSequenceTransactionContext = {
-            async findIssuedInvoice(reservationId, jenis) {
+            async findIssuedUtamaByVisit(kunjunganId) {
               for (const inv of invoices.values()) {
                 if (
-                  inv.reservationId === reservationId &&
-                  inv.jenis === jenis &&
+                  inv.kunjunganId === kunjunganId &&
+                  inv.jenis === 'UTAMA' &&
                   inv.status === 'ISSUED'
                 ) {
                   return { ...inv }
@@ -446,13 +516,37 @@ export function createInMemoryLockedInvoiceStore(): LockedInvoiceStore {
               }
               return null
             },
-            async findLatestVoidedInvoice(reservationId, jenis) {
-              let latest: StoredInvoiceRecord | null = null
+            async findIssuedTambahanByPayment(paymentId) {
               for (const inv of invoices.values()) {
                 if (
-                  inv.reservationId === reservationId &&
+                  inv.paymentId === paymentId &&
+                  inv.jenis === 'TAMBAHAN' &&
+                  inv.status === 'ISSUED'
+                ) {
+                  return { ...inv }
+                }
+              }
+              return null
+            },
+            async findLatestUnreplacedVoidedInvoice({ kunjunganId, jenis, paymentId }) {
+              const replacedIds = new Set<string>()
+              for (const inv of invoices.values()) {
+                if (inv.replacesInvoiceId) {
+                  replacedIds.add(inv.replacesInvoiceId)
+                }
+              }
+
+              let latest: StoredInvoiceRecord | null = null
+              for (const inv of invoices.values()) {
+                const targetMatches =
+                  jenis === 'UTAMA'
+                    ? inv.kunjunganId === kunjunganId
+                    : inv.paymentId === paymentId
+                if (
+                  targetMatches &&
                   inv.jenis === jenis &&
-                  inv.status === 'VOID'
+                  inv.status === 'VOID' &&
+                  !replacedIds.has(inv.id)
                 ) {
                   if (!latest || inv.nomorUrut > latest.nomorUrut) {
                     latest = inv
@@ -461,20 +555,25 @@ export function createInMemoryLockedInvoiceStore(): LockedInvoiceStore {
               }
               return latest ? { ...latest } : null
             },
-            async incrementCounter(counterKey, periodKey, minStartValue = 1) {
+            async incrementCounter(counterKey, periodKey, initialStartValue = 1) {
               await Promise.resolve()
               const composite = `${counterKey}:${periodKey}`
-              const current = counters.get(composite) ?? 0
-              const next = Math.max(current + 1, Math.max(1, Math.trunc(minStartValue)))
+              const next = counters.has(composite)
+                ? counters.get(composite)! + 1
+                : Math.max(1, Math.trunc(initialStartValue))
               counters.set(composite, next)
               return next
             },
             async advanceCounterFloor(counterKey, periodKey, floorValue) {
               const composite = `${counterKey}:${periodKey}`
-              const current = counters.get(composite) ?? 0
-              counters.set(composite, Math.max(current, Math.max(1, Math.trunc(floorValue))))
+              const floor = Math.max(1, Math.trunc(floorValue))
+              const current = counters.get(composite)
+              counters.set(composite, current === undefined ? floor : Math.max(current, floor))
             },
             async insertInvoice(record) {
+              if (record.jenis === 'TAMBAHAN' && !record.paymentId) {
+                throw new Error('paymentId is required for TAMBAHAN invoice')
+              }
               for (const inv of invoices.values()) {
                 if (inv.nomorInvoice === record.nomorInvoice) {
                   throw new Error(`Duplicate nomorInvoice: ${record.nomorInvoice}`)
@@ -487,15 +586,25 @@ export function createInMemoryLockedInvoiceStore(): LockedInvoiceStore {
                     `Duplicate sequence: ${record.periodeUrutan}#${record.nomorUrut}`
                   )
                 }
-                if (
-                  record.status === 'ISSUED' &&
-                  inv.status === 'ISSUED' &&
-                  inv.jenis === record.jenis &&
-                  (inv.reservationId === record.reservationId || inv.folioId === record.folioId)
-                ) {
-                  throw new Error(
-                    `Active ISSUED ${record.jenis} invoice already exists for reservation/folio`
-                  )
+                if (record.status === 'ISSUED' && inv.status === 'ISSUED') {
+                  if (
+                    record.jenis === 'UTAMA' &&
+                    inv.jenis === 'UTAMA' &&
+                    (inv.kunjunganId === record.kunjunganId ||
+                      (record.reservationId !== null &&
+                        inv.reservationId === record.reservationId))
+                  ) {
+                    throw new Error('Active ISSUED UTAMA invoice already exists for visit/stay')
+                  }
+                  if (
+                    record.jenis === 'TAMBAHAN' &&
+                    inv.jenis === 'TAMBAHAN' &&
+                    inv.paymentId === record.paymentId
+                  ) {
+                    throw new Error(
+                      `Active ISSUED TAMBAHAN invoice already exists for paymentId ${record.paymentId}`
+                    )
+                  }
                 }
               }
 
@@ -506,22 +615,26 @@ export function createInMemoryLockedInvoiceStore(): LockedInvoiceStore {
               invoices.set(created.id, created)
               return { ...created }
             },
-            async isBukuTamuTaken(bukuTamuPeriode, nomorBukuTamu, excludeReservationId) {
-              for (const [resId, entry] of bukuTamuByReservation.entries()) {
+            async getVisitBukuTamu(kunjunganId) {
+              const found = bukuTamuByVisit.get(kunjunganId)
+              return found ? { ...found } : null
+            },
+            async isBukuTamuTaken(bukuTamuPeriode, nomorBukuTamu, excludeKunjunganId) {
+              for (const [visitId, entry] of bukuTamuByVisit.entries()) {
                 if (
-                  resId !== excludeReservationId &&
-                  entry.periode === bukuTamuPeriode &&
-                  entry.nomor === nomorBukuTamu
+                  visitId !== excludeKunjunganId &&
+                  entry.bukuTamuPeriode === bukuTamuPeriode &&
+                  entry.nomorBukuTamu === nomorBukuTamu
                 ) {
                   return true
                 }
               }
               return false
             },
-            async saveReservationBukuTamu(reservationId, bukuTamuPeriode, nomorBukuTamu) {
-              bukuTamuByReservation.set(reservationId, {
-                periode: bukuTamuPeriode,
-                nomor: nomorBukuTamu,
+            async saveVisitBukuTamu(kunjunganId, bukuTamuPeriode, nomorBukuTamu) {
+              bukuTamuByVisit.set(kunjunganId, {
+                bukuTamuPeriode,
+                nomorBukuTamu,
               })
             },
           }
@@ -532,8 +645,8 @@ export function createInMemoryLockedInvoiceStore(): LockedInvoiceStore {
           for (const [k, v] of snapshotCounters) counters.set(k, v)
           invoices.clear()
           for (const [k, v] of snapshotInvoices) invoices.set(k, v)
-          bukuTamuByReservation.clear()
-          for (const [k, v] of snapshotBukuTamu) bukuTamuByReservation.set(k, v)
+          bukuTamuByVisit.clear()
+          for (const [k, v] of snapshotBukuTamu) bukuTamuByVisit.set(k, v)
           throw err
         }
       })
