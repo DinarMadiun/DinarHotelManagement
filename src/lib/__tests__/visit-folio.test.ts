@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   createInMemoryLockedBukuTamuStore,
   formatBukuTamuDisplay,
-} from '../invoice-number'
+} from '../sequence-number'
 import {
   allocateVisitPaymentAcrossFolios,
   createInMemoryVisitFolioSandbox,

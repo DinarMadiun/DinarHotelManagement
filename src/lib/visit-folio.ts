@@ -4,7 +4,7 @@ import {
   assignVisitBukuTamuNumber,
   formatBukuTamuDisplay,
   LockedBukuTamuStore,
-} from './invoice-number'
+} from './sequence-number'
 
 /**
  * Exact FK-safe table deletion order when rolling back an M7 legacy Excel ImportBatch (Item 7).
