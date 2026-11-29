@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import {
   generateToken,
@@ -7,6 +8,10 @@ import {
   resolveActiveSessionUser,
 } from '../auth'
 import { authorizeApiWithResolver } from '../api-utils'
+import {
+  auditAndSecureSeedAccounts,
+  SeedRemediationUserRow,
+} from '../seed-account-remediation'
 
 const ORIGINAL_SECRET = process.env.NEXTAUTH_SECRET
 
@@ -78,7 +83,6 @@ describe('M0 B1: forced password change without DB column or plaintext password 
   })
 
   it('identifies the legacy seeded password via one-way hash comparison and rejects custom passwords', async () => {
-    // Matches the legacy password seeded by prisma/seed.ts without storing plaintext in app code
     const seedCandidate = ['admin', '123'].join('')
     expect(await isKnownSeedDefaultPassword(seedCandidate)).toBe(true)
     expect(await isKnownSeedDefaultPassword('SandiBaruHotelDinAr#2026')).toBe(false)
@@ -151,17 +155,83 @@ describe('M0 B3: server/API DB check on User.aktif invalidates deactivated user 
           : null
       )
 
-    // Request 1: user is active -> authorized
     const firstReq = await authorizeApiWithResolver(resolver, 'tamu.read')
     expect(firstReq.error).toBeNull()
     expect(firstReq.user?.id).toBe('u-staff-1')
 
-    // Admin deactivates user in DB (aktif = false); token itself is still unexpired
     dbAktif = false
 
-    // Request 2: immediate 401 Unauthorized
     const secondReq = await authorizeApiWithResolver(resolver, 'tamu.read')
     expect(secondReq.user).toBeNull()
     expect(secondReq.error?.status).toBe(401)
+  })
+})
+
+describe('M0 D1: secure-seed-accounts dry-run and unused account deactivation', () => {
+  it('lists active accounts still using the seed password in dry-run without mutating, and deactivates them on --apply while preventing total lockout', async () => {
+    const seedPassword = ['admin', '123'].join('')
+    const rotatedHash = await bcrypt.hash('SandiOwnerKuatBaru!2026', 10)
+    const seedHashA = await bcrypt.hash(seedPassword, 10)
+    const seedHashB = await bcrypt.hash(seedPassword, 10)
+    const seedHashInactive = await bcrypt.hash(seedPassword, 10)
+
+    const users: SeedRemediationUserRow[] = [
+      { id: 'u1', username: 'owner', aktif: true, passwordHash: rotatedHash },
+      { id: 'u2', username: 'manajer', aktif: true, passwordHash: seedHashA },
+      { id: 'u3', username: 'resepsionis', aktif: true, passwordHash: seedHashB },
+      { id: 'u4', username: 'lama_nonaktif', aktif: false, passwordHash: seedHashInactive },
+    ]
+    const deactivatedIds: string[] = []
+
+    const store = {
+      listUsers: async () => users.map((u) => ({ ...u })),
+      deactivateUsers: async (ids: string[]) => {
+        deactivatedIds.push(...ids)
+        for (const u of users) {
+          if (ids.includes(u.id)) u.aktif = false
+        }
+      },
+    }
+
+    // 1. Dry-run by default: lists usernames only, mutates nothing
+    const dryRun = await auditAndSecureSeedAccounts(store, {
+      legacySeedPassword: seedPassword,
+      apply: false,
+    })
+    expect(dryRun.mode).toBe('DRY_RUN')
+    expect(dryRun.matchedActiveUsernames).toEqual(['manajer', 'resepsionis'])
+    expect(dryRun.deactivatedUsernames).toEqual([])
+    expect(deactivatedIds).toEqual([])
+    expect(JSON.stringify(dryRun)).not.toContain(seedPassword)
+    expect(JSON.stringify(dryRun)).not.toContain('$2')
+
+    // 2. Apply mode: deactivates manajer & resepsionis because owner already rotated password
+    const applied = await auditAndSecureSeedAccounts(store, {
+      legacySeedPassword: seedPassword,
+      apply: true,
+    })
+    expect(applied.mode).toBe('APPLIED')
+    expect(applied.deactivatedUsernames).toEqual(['manajer', 'resepsionis'])
+    expect(users.find((u) => u.username === 'owner')?.aktif).toBe(true)
+    expect(users.find((u) => u.username === 'manajer')?.aktif).toBe(false)
+    expect(users.find((u) => u.username === 'resepsionis')?.aktif).toBe(false)
+
+    // 3. Safety check: refuses to deactivate ALL active accounts (zero active left) unless allowZeroActiveUsers=true
+    const allStillDefault: SeedRemediationUserRow[] = [
+      { id: 'u10', username: 'owner', aktif: true, passwordHash: seedHashA },
+      { id: 'u11', username: 'resepsionis', aktif: true, passwordHash: seedHashB },
+    ]
+    await expect(
+      auditAndSecureSeedAccounts(
+        {
+          listUsers: async () => allStillDefault,
+          deactivateUsers: async () => {},
+        },
+        {
+          legacySeedPassword: seedPassword,
+          apply: true,
+        }
+      )
+    ).rejects.toThrow(/0 active/)
   })
 })
