@@ -65,7 +65,7 @@ model Property {
   zonaWaktu                      String   @default("Asia/Jakarta") // WIB
   jamCheckIn                     String   @default("14:00")
   jamCheckOut                    String   @default("12:00")
-  cutOffHariBisnis               String   @default("00:00") // WIB HH:mm business-day cut-off (A4)
+  cutOffHariBisnis               String   @default("00:00") // WIB HH:mm business-day cut-off (UNCONFIRMED; data-05 at M5 cut-over)
   mataUang                       String   @default("IDR")
   telepon                        String?
   email                          String?
@@ -203,12 +203,12 @@ model Guest {
 
 // ==================== EPIC 4: Reservasi & Front Desk ====================
 
-// Additive visit entity grouping 1..N room reservations into ONE Buku Tamu No. & ONE UTAMA receipt (A1, A5)
+// Additive visit entity grouping 1..N room reservations into ONE Buku Tamu No. & ONE UTAMA receipt (A1, A5, D3, D4)
 model Kunjungan {
   id              String   @id @default(uuid())
   guestId         String
   guest           Guest    @relation(fields: [guestId], references: [id])
-  nomorBukuTamu   Int?     // Integer running number; formatted at display time ("-" when null)
+  nomorBukuTamu   Int?     // Integer running number; NULL for legacy stays ("-")
   bukuTamuPeriode String?  // Active reset period ('2026', '202611', 'ALL'); partial unique in SQL
   catatan         String?
   createdById     String?
@@ -321,6 +321,7 @@ model SequenceCounter {
 // Partial unique indexes in SQL migration:
 // - UTAMA: UNIQUE (kunjunganId) WHERE status = 'ISSUED' AND jenis = 'UTAMA'
 //          + UNIQUE (reservationId) WHERE status = 'ISSUED' AND jenis = 'UTAMA' AND reservationId IS NOT NULL
+//   (For multi-room visits, Invoice.folioId points to the primary/anchor room Folio; snapshotJson covers all rooms)
 // - TAMBAHAN: UNIQUE (paymentId) WHERE status = 'ISSUED' AND jenis = 'TAMBAHAN'
 model Invoice {
   id                String       @id @default(uuid())
@@ -406,6 +407,7 @@ model Payment {
   id             String   @id @default(uuid())
   folioId        String
   folio          Folio    @relation(fields: [folioId], references: [id])
+  paymentGroupId String?  // Shared UUID when 1 multi-room payment is allocated across multiple room Folios (D3)
   tanggal        DateTime
   metode         String   // TUNAI, TRANSFER, REDDOORZ, QRIS, KARTU_KREDIT, KARTU_DEBIT, DIBAYAR_OTA, DEPOSIT
   nominal        Float
@@ -420,6 +422,8 @@ model Payment {
   updatedAt      DateTime @updatedAt
 
   invoices Invoice[]
+
+  @@index([paymentGroupId])
 }
 
 // ==================== EPIC 6: Pengeluaran Operasional ====================
@@ -478,6 +482,8 @@ model DailyClose {
   id              String   @id @default(uuid())
   tanggalBisnis   DateTime @unique
   status          String   @default("OPEN") // OPEN, CLOSED
+  calcVersion     String   @default("LEGACY_UTC_V1") // LEGACY_UTC_V1, WIB_CASH_V2 (D6: prevents mixing rules)
+  cutOffJam       String?  // Snapshot of WIB HH:mm cut-off used when closed (NULL on legacy rows)
   
   // Snapshot ringkasan
   kamarTersedia   Int      @default(0)

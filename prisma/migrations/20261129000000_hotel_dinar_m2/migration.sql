@@ -1,4 +1,4 @@
--- Hotel Din.Ar — Milestone M2 Additive Schema Migration (PostgreSQL, Brief v3 + A1–A6 Revisions)
+-- Hotel Din.Ar — Milestone M2 Additive Schema Migration (PostgreSQL, Brief v3 + A1–A6 & D3–D6 Revisions)
 -- Status: NOT RUN against any database. Test on a restored backup copy first and apply only after partner approval.
 -- IMPORTANT (NON-IDEMPOTENT): Do NOT run this migration twice against the same database.
 -- All TIMESTAMP(3) columns store UTC instants (evaluated in Asia/Jakarta WIB in application logic).
@@ -6,7 +6,7 @@
 
 BEGIN;
 
--- 1. Additive settings & open-rule columns on Property + align cutOffHariBisnis default to '00:00' (A4, R4, R5, R6)
+-- 1. Additive settings & open-rule columns on Property + align cutOffHariBisnis default to '00:00' (A4, D6, R4, R5, R6)
 ALTER TABLE "Property"
   ALTER COLUMN "cutOffHariBisnis" SET DEFAULT '00:00',
   ADD COLUMN "rekeningTransfer" TEXT,
@@ -46,7 +46,7 @@ ALTER TABLE "Property"
   ADD CONSTRAINT "Property_bukuTamuStartingNumber_check"
     CHECK ("bukuTamuStartingNumber" >= 1);
 
--- 2. Additive visit entity "Kunjungan" for 1..N room stays sharing ONE integer Buku Tamu No. & ONE UTAMA receipt (A1, A5)
+-- 2. Additive visit entity "Kunjungan" for 1..N room stays sharing ONE integer Buku Tamu No. & ONE UTAMA receipt (A1, A5, D3, D4)
 CREATE TABLE "Kunjungan" (
   "id" TEXT NOT NULL,
   "guestId" TEXT NOT NULL,
@@ -75,7 +75,7 @@ CREATE UNIQUE INDEX "Kunjungan_bukuTamuPeriode_nomorBukuTamu_key"
   ON "Kunjungan"(COALESCE("bukuTamuPeriode", 'ALL'), "nomorBukuTamu")
   WHERE "nomorBukuTamu" IS NOT NULL;
 
--- 3. Additive columns on Reservation: nullable kunjunganId FK (A1) & Late Check-Out Waiver audit fields (Addition 2 / C2)
+-- 3. Additive columns on Reservation: nullable kunjunganId FK (A1, D4) & Late Check-Out Waiver audit fields (C2)
 ALTER TABLE "Reservation"
   ADD COLUMN "kunjunganId" TEXT,
   ADD COLUMN "lateCheckOutWaivedFee" DOUBLE PRECISION,
@@ -99,7 +99,23 @@ ALTER TABLE "Reservation"
 CREATE INDEX "Reservation_kunjunganId_idx"
   ON "Reservation"("kunjunganId");
 
--- 4. Room-type level tariff table (single source of truth for stay pricing, R3)
+-- 4. Additive paymentGroupId on Payment for multi-room Folio allocations (D3: e.g. 80.000 + 80.000 = 160.000)
+ALTER TABLE "Payment"
+  ADD COLUMN "paymentGroupId" TEXT;
+
+CREATE INDEX "Payment_paymentGroupId_idx"
+  ON "Payment"("paymentGroupId");
+
+-- 5. Additive calculation-version marker on DailyClose so closed legacy rows are never recomputed or mixed silently (D6)
+ALTER TABLE "DailyClose"
+  ADD COLUMN "calcVersion" TEXT NOT NULL DEFAULT 'LEGACY_UTC_V1',
+  ADD COLUMN "cutOffJam" TEXT;
+
+ALTER TABLE "DailyClose"
+  ADD CONSTRAINT "DailyClose_calcVersion_check"
+    CHECK ("calcVersion" IN ('LEGACY_UTC_V1', 'WIB_CASH_V2'));
+
+-- 6. Room-type level tariff table (single source of truth for stay pricing, R3)
 CREATE TABLE "RoomTypeTariff" (
   "id" TEXT NOT NULL,
   "roomTypeId" TEXT NOT NULL,
@@ -125,7 +141,7 @@ CREATE TABLE "RoomTypeTariff" (
 CREATE INDEX "RoomTypeTariff_roomTypeId_berlakuSejak_idx"
   ON "RoomTypeTariff"("roomTypeId", "berlakuSejak" DESC);
 
--- 5. Generic row-locked sequential counter table (shared by INVOICE, BUKU_TAMU, and future non-staying visitors)
+-- 7. Generic row-locked sequential counter table (shared by INVOICE, BUKU_TAMU, and future non-staying visitors)
 CREATE TABLE "SequenceCounter" (
   "counterKey" TEXT NOT NULL,
   "periodKey" TEXT NOT NULL,
@@ -135,7 +151,7 @@ CREATE TABLE "SequenceCounter" (
   CONSTRAINT "SequenceCounter_lastValue_check" CHECK ("lastValue" >= 0)
 );
 
--- 6. Immutable Invoice table: UTAMA unique per visit (kunjunganId) & reservation; TAMBAHAN unique per paymentId (A1, A2, R5, R6)
+-- 8. Immutable Invoice table: UTAMA unique per visit (kunjunganId) & reservation; TAMBAHAN unique per paymentId (A1, A2, D3, R5, R6)
 CREATE TABLE "Invoice" (
   "id" TEXT NOT NULL,
   "nomorInvoice" TEXT NOT NULL,
@@ -201,7 +217,7 @@ CREATE UNIQUE INDEX "Invoice_reservationId_utama_issued_key"
   ON "Invoice"("reservationId")
   WHERE "status" = 'ISSUED' AND "jenis" = 'UTAMA' AND "reservationId" IS NOT NULL;
 
--- TAMBAHAN: at most ONE active ISSUED TAMBAHAN receipt per paymentId (allows multiple TAMBAHAN receipts on one stay, e.g. stay extension + late check-out)
+-- TAMBAHAN: at most ONE active ISSUED TAMBAHAN receipt per paymentId (allows multiple TAMBAHAN receipts on one stay)
 CREATE UNIQUE INDEX "Invoice_paymentId_tambahan_issued_key"
   ON "Invoice"("paymentId")
   WHERE "status" = 'ISSUED' AND "jenis" = 'TAMBAHAN';
@@ -218,7 +234,7 @@ CREATE INDEX "Invoice_folioId_idx"
 CREATE INDEX "Invoice_paymentId_idx"
   ON "Invoice"("paymentId");
 
--- 7. Singleton "Kunci Keuangan" configuration & server-validated 15-min unlock sessions (R8, C1)
+-- 9. Singleton "Kunci Keuangan" configuration & server-validated 15-min unlock sessions (R8, C1)
 CREATE TABLE "FinancialSecurityConfig" (
   "id" TEXT NOT NULL DEFAULT 'singleton',
   "keyHash" TEXT,

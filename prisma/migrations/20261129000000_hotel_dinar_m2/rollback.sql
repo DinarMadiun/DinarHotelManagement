@@ -1,9 +1,10 @@
--- Hotel Din.Ar — Milestone M2 Schema Rollback (PostgreSQL, Brief v3 + A1–A6 Revisions)
+-- Hotel Din.Ar — Milestone M2 Schema Rollback (PostgreSQL, Brief v3 + A1–A6 & D3–D6 Revisions)
 -- Reverses prisma/migrations/20261129000000_hotel_dinar_m2/migration.sql completely.
 -- WARNING (DATA LOSS): Running this rollback DROPS "Kunjungan" (including ALL filled
 -- "nomorBukuTamu" and "bukuTamuPeriode" values!), "Invoice", "SequenceCounter",
 -- "RoomTypeTariff", "FinancialUnlockSession", "FinancialSecurityConfig", and the additive
--- columns on "Reservation" and "Property". Always take a full backup before running rollback.sql.
+-- columns on "Reservation", "Payment", "DailyClose", and "Property".
+-- Always take a full backup before running rollback.sql.
 
 BEGIN;
 
@@ -29,7 +30,21 @@ DROP TABLE IF EXISTS "SequenceCounter";
 DROP INDEX IF EXISTS "RoomTypeTariff_roomTypeId_berlakuSejak_idx";
 DROP TABLE IF EXISTS "RoomTypeTariff";
 
--- 5. Drop Reservation lookup index, constraints, and additive columns (must precede dropping Kunjungan)
+-- 5. Drop DailyClose calculation-version columns and constraint
+ALTER TABLE "DailyClose"
+  DROP CONSTRAINT IF EXISTS "DailyClose_calcVersion_check";
+
+ALTER TABLE "DailyClose"
+  DROP COLUMN IF EXISTS "cutOffJam",
+  DROP COLUMN IF EXISTS "calcVersion";
+
+-- 6. Drop Payment multi-room allocation group index and column
+DROP INDEX IF EXISTS "Payment_paymentGroupId_idx";
+
+ALTER TABLE "Payment"
+  DROP COLUMN IF EXISTS "paymentGroupId";
+
+-- 7. Drop Reservation lookup index, constraints, and additive columns (must precede dropping Kunjungan)
 DROP INDEX IF EXISTS "Reservation_kunjunganId_idx";
 
 ALTER TABLE "Reservation"
@@ -44,12 +59,12 @@ ALTER TABLE "Reservation"
   DROP COLUMN IF EXISTS "lateCheckOutWaivedFee",
   DROP COLUMN IF EXISTS "kunjunganId";
 
--- 6. Drop Kunjungan indexes and table (WARNING: drops all filled nomorBukuTamu values)
+-- 8. Drop Kunjungan indexes and table (WARNING: drops all filled nomorBukuTamu values)
 DROP INDEX IF EXISTS "Kunjungan_bukuTamuPeriode_nomorBukuTamu_key";
 DROP INDEX IF EXISTS "Kunjungan_guestId_idx";
 DROP TABLE IF EXISTS "Kunjungan";
 
--- 7. Drop Property constraints, restore cutOffHariBisnis default to '06:00', and drop additive columns
+-- 9. Drop Property constraints, restore cutOffHariBisnis default to '06:00', and drop additive columns
 ALTER TABLE "Property"
   DROP CONSTRAINT IF EXISTS "Property_bukuTamuStartingNumber_check",
   DROP CONSTRAINT IF EXISTS "Property_bukuTamuResetPeriod_check",

@@ -1,8 +1,11 @@
--- Data Script 02 (DOWN / Rollback): Remove 0% TaxConfig row and re-activate the most recent prior TaxConfig row
+-- Data Script 02 (DOWN / Rollback): Deactivate 0% TaxConfig row (never DELETE) and re-activate the most recent prior TaxConfig row
 
 BEGIN;
 
-DELETE FROM "TaxConfig"
+UPDATE "TaxConfig"
+SET
+  "aktif" = false,
+  "updatedAt" = CURRENT_TIMESTAMP
 WHERE "id" = 'taxconfig-dinar-zero-20261129';
 
 UPDATE "TaxConfig"
@@ -12,6 +15,7 @@ SET
 WHERE "id" = (
   SELECT "id"
   FROM "TaxConfig"
+  WHERE "id" <> 'taxconfig-dinar-zero-20261129'
   ORDER BY "berlakuSejak" DESC
   LIMIT 1
 );
