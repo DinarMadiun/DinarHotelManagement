@@ -1,107 +1,153 @@
-# Runbook: Milestone `M2` Scratch & Restored-Backup Verification (`B2`, `Item 8`)
+# M2 Fresh-Build Rehearsal & Optional Legacy Restore
 
-Status: **Ready for Operator Scratch & Restored-Copy Execution (Nothing Run Against Any DB Yet)**
+Status: **Files only. Do not execute against any database until the operator explicitly starts the rehearsal.**
 
 > [!IMPORTANT]
-> - This project applies database schema changes via **versioned raw SQL (`migration.sql` / `rollback.sql`) ONLY**. **NEVER run `prisma migrate deploy` or `prisma db push`** against staging or production.
-> - `migration.sql` is **NOT idempotent** — never execute it twice without running `rollback.sql` in between.
-> - Every CLI/SQL verification script (`scripts/verify-m2.sql`, `scripts/reconcile-rooms-dry-run.ts`, `scripts/rotate-encryption-key.ts`) **refuses to run unless `CONFIRM_DB_HOST` exactly matches the target database hostname**.
+> - Use a **fresh PowerShell session**. Set variables manually; **do not load `.env.vercel`**.
+> - `psql` must be installed and available on `PATH` for the wrappers below (or use an equivalent guarded `docker exec` workflow).
+> - Every SQL file that can write data must run through `scripts/m2-apply.ps1` or `scripts/m2b-seed.ps1`; those wrappers check the host, require typed database confirmation for writes, and pass `ON_ERROR_STOP`.
+> - `scripts/m2-apply.ps1` only accepts database names containing `scratch` or `restored`. Remote Supabase/Neon/Vercel hosts are refused unless `-AllowRemote` is explicitly passed.
+> - **Never run `prisma db push`**: it omits PostgreSQL `CHECK` constraints and partial indexes. Use the reviewed raw SQL workflow only; never run `prisma migrate deploy`.
+> - `migration.sql` is **not idempotent**. Run it once per fresh database. Use `rollback.sql` only for an intentional disposable rehearsal rollback.
+> - The M2B production seed must **not** be applied until the owner confirms the corrected room mapping. Do not proceed past that gate before approval.
 
----
+## 1. Fresh PowerShell Session & Target Guard
 
-## 1. Environment Setup & Host Guard (`CONFIRM_DB_HOST`)
-
-Point `DATABASE_URL` and `DIRECT_URL` **exclusively** to your local disposable scratch or restored-backup PostgreSQL instance, and set `CONFIRM_DB_HOST` to that exact hostname:
+Open a fresh PowerShell session and change to the application directory:
 
 ```powershell
-# Example: disposable local PostgreSQL on 127.0.0.1:54329
+Set-Location "D:\Sistem Manajemen Hotel\hotel-app"
+```
+
+Point both application and direct URLs at the same disposable scratch database. `CONFIRM_DB_HOST` must exactly equal the hostname in `DIRECT_URL`.
+
+```powershell
 $env:DATABASE_URL    = "postgresql://postgres:postgres@127.0.0.1:54329/dinar_m2_scratch"
 $env:DIRECT_URL      = "postgresql://postgres:postgres@127.0.0.1:54329/dinar_m2_scratch"
 $env:CONFIRM_DB_HOST = "127.0.0.1"
 ```
 
----
+The wrappers print the host and database name. `m2-apply.ps1` asks for the exact database name before every SQL write. Never copy a production URL into this session.
 
-## 2. Phase A — Empty Scratch PostgreSQL & `prisma migrate diff` Drift Check
+## 2. Phase A — Fresh Build Rehearsal (Required for Option B)
 
-1. **Create an empty scratch database** (`dinar_m2_scratch`) on disposable local PostgreSQL (`127.0.0.1`).
-2. **Generate and apply the `master` baseline DDL onto `dinar_m2_scratch`:**
+Run this on an **empty scratch database**. This rehearsal covers the master baseline DDL, `migration.sql`, the M2B production seed, `verify-m2.sql`, app boot, and a smoke test. The seed apply step remains blocked until the owner confirms the room mapping.
+
+1. Create an empty local disposable PostgreSQL database named `dinar_m2_scratch`.
+2. Generate and apply the master baseline DDL through the guarded wrapper:
+
    ```powershell
-   git -C "d:\Sistem Manajemen Hotel\hotel-app" show master:prisma/schema.prisma > "$env:TEMP\master.schema.prisma"
-   pnpm --dir "d:\Sistem Manajemen Hotel\hotel-app" exec prisma migrate diff `
+   git -C "D:\Sistem Manajemen Hotel\hotel-app" show master:prisma/schema.prisma > "$env:TEMP\master.schema.prisma"
+   pnpm --dir "D:\Sistem Manajemen Hotel\hotel-app" exec prisma migrate diff `
      --from-empty `
      --to-schema-datamodel "$env:TEMP\master.schema.prisma" `
      --script > "$env:TEMP\baseline_master.sql"
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 -f "$env:TEMP\baseline_master.sql"
-   ```
-3. **Apply `migration.sql` once:**
-   ```powershell
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 `
-     -f "d:\Sistem Manajemen Hotel\hotel-app\prisma\migrations\20261129000000_hotel_dinar_m2\migration.sql"
-   ```
-4. **Run `prisma migrate diff` for schema drift:**
-   ```powershell
-   pnpm --dir "d:\Sistem Manajemen Hotel\hotel-app" exec prisma migrate diff `
-     --from-url "$env:DIRECT_URL" `
-     --to-schema-datamodel "d:\Sistem Manajemen Hotel\hotel-app\prisma\schema.prisma" `
-     --script
-   ```
-   - **Expected:** Zero table or column differences (only PostgreSQL-specific partial `WHERE` index predicates such as `"Kunjungan_bukuTamuPeriode_nomorBukuTamu_key"` and `CHECK` constraints, which Prisma PSL does not model, may appear; verify all 16 M2 indexes and 20 `CHECK` constraints via `scripts/verify-m2.sql` in Step 5).
-5. **Run read-only `scripts/verify-m2.sql`:**
-   ```powershell
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 -v confirm_db_host="$env:CONFIRM_DB_HOST" `
-     -f "d:\Sistem Manajemen Hotel\hotel-app\scripts\verify-m2.sql"
+   .\scripts\m2-apply.ps1 -SqlFile "$env:TEMP\baseline_master.sql"
    ```
 
----
+3. Apply the M2 schema migration **once**:
 
-## 3. Phase B — Restored Backup Copy, Row Counts, Data Scripts, Rollback & Re-Apply
+   ```powershell
+   .\scripts\m2-apply.ps1 `
+     -SqlFile "D:\Sistem Manajemen Hotel\hotel-app\prisma\migrations\20261129000000_hotel_dinar_m2\migration.sql"
+   ```
 
-1. **Restore your backup into a disposable local database** (`dinar_m2_restored`) and update `$env:DATABASE_URL` / `$env:DIRECT_URL` (`$env:CONFIRM_DB_HOST = "127.0.0.1"`).
-2. **Snapshot pre-migration row counts (`pre_counts.txt`):**
+4. Preview the production seed (the transaction is rolled back by default):
+
+   ```powershell
+   .\scripts\m2b-seed.ps1
+   ```
+
+   Do not use `-Apply` until the owner confirms the mapping: VIP `01`–`10`; Ekonomi `11`, `12A`, `12`, `14`–`17`; Standar `18`–`21`; no room `13`. If the target is a protected remote host, pass `-AllowRemote` only after independently verifying the new production target. After approval, apply with:
+
+   ```powershell
+   .\scripts\m2b-seed.ps1 -Apply -ConfirmRoomMapping
+   ```
+
+   The production seed creates property settings (`DIN.AR`, check-in `13:00`, check-out `12:00`, business cut-off `00:00`, early check-in `0`, late check-out `10%`), zero tax/service charge, three room types and tariffs effective `2000-01-01 00:00 WIB`, the 21 rooms, and a trimmed expense-category list. It creates **no users or demo/operational data**. Create a test/staff account separately with `scripts/create-admin-account.ts`; the generated password is shown once and the account requires a password change.
+
+5. Run the read-only verification script. Its host guard requires `-v confirm_db_host` and an exact match to psql's connected host:
+
    ```powershell
    psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 -v confirm_db_host="$env:CONFIRM_DB_HOST" `
-     -f "d:\Sistem Manajemen Hotel\hotel-app\scripts\verify-m2.sql" > "$env:TEMP\pre_counts.txt"
+     -f "D:\Sistem Manajemen Hotel\hotel-app\scripts\verify-m2.sql"
    ```
-3. **Apply `migration.sql` once and compare row counts (`post_ddl_counts.txt`):**
+
+   Host-guard section from `scripts/verify-m2.sql`:
+
+   ```sql
+   \if :{?confirm_db_host}
+   \else
+     \echo 'ERROR: Missing required -v confirm_db_host=<CONFIRM_DB_HOST> variable.'
+     \q 1
+   \endif
+
+   SELECT (
+     btrim(:'confirm_db_host') <> ''
+     AND btrim(:'HOST') <> ''
+     AND btrim(:'confirm_db_host') = btrim(:'HOST')
+   ) AS host_guard_ok
+   \gset
+
+   \if :host_guard_ok
+     \echo 'Host guard passed: psql host matches CONFIRM_DB_HOST.'
+   \else
+     \echo 'ERROR: psql host is empty or does not match CONFIRM_DB_HOST.'
+     \q 1
+   \endif
+   ```
+
+6. Boot the application against the same scratch database. If authenticated smoke tests need an account, create a temporary one separately:
+
    ```powershell
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 `
-     -f "d:\Sistem Manajemen Hotel\hotel-app\prisma\migrations\20261129000000_hotel_dinar_m2\migration.sql"
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 -v confirm_db_host="$env:CONFIRM_DB_HOST" `
-     -f "d:\Sistem Manajemen Hotel\hotel-app\scripts\verify-m2.sql" > "$env:TEMP\post_ddl_counts.txt"
+   pnpm --dir "D:\Sistem Manajemen Hotel\hotel-app" exec tsx scripts/create-admin-account.ts `
+     --username rehearsal-admin --name "Rehearsal Admin" --apply
    ```
-   - **Expected:** Every baseline table has the **exact same row count** as `pre_counts.txt`; all 9 new M2 tables (`FinancialSecurityConfig`, `FinancialUnlockSession`, `ImportBatch`, `ImportMappingTemplate`, `Kunjungan`, `LoginAttemptLog`, `LoginThrottle`, `RoomTypeTariff`, `SequenceCounter`) have `0` rows; all 16 M2 indexes and 20 `CHECK` constraints are present.
-4. **Run data scripts in order (`data-01` .. `data-05`):**
+
+   If the host is remote, also pass `--allow-remote`. Type the exact database name when prompted; copy the one-time password from the terminal and test login/password-change plus the basic dashboard and room list. Do not create real guest or financial data during the rehearsal.
+7. Compare generated schema to `schema.prisma` with `prisma migrate diff` and inspect the PostgreSQL-only `CHECK` constraints and partial indexes via `verify-m2.sql`.
+
+The M2B production-seed rollback is separately guarded and dry-run by default:
+
+```powershell
+.\scripts\m2b-seed.ps1 -Rollback
+```
+
+Only for an approved fresh-database rollback, use `-Apply -Rollback -ConfirmRoomMapping` and type the exact database name. It refuses to delete seed rows after operational data or seed dependencies exist.
+
+## 3. Phase B — Optional Restored Copy (Option A Only)
+
+This phase is optional and is not part of the selected go-live path. Use only a disposable restored copy of the old dummy database. The database name must contain `restored`; all schema/data SQL including rollback must go through `scripts/m2-apply.ps1`.
+
+1. Restore the backup to a disposable local database such as `dinar_m2_restored`; when testing the room fixture, use a test copy named `dinar_m2_restored_scratch`. Set `DATABASE_URL`, `DIRECT_URL`, and `CONFIRM_DB_HOST` for that target in a fresh PowerShell session.
+2. Snapshot counts with the read-only guarded `verify-m2.sql`.
+3. Apply `migration.sql` once through `m2-apply.ps1`; compare counts and verify indexes/checks.
+4. To exercise legacy `data-01`–`data-05`, name the disposable restored copy `dinar_m2_restored_scratch` from the start, then use the scratch-only fixture on that same copy. The fixture is outside `prisma/migrations` and refuses database names without `scratch`.
+
    ```powershell
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 -f "d:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-01-property-checkin-1300.up.sql"
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 -f "d:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-02-taxconfig-zero.up.sql"
-   # NOTE: data-03 WILL abort with RAISE EXCEPTION if RoomType rows are still named
-   # 'Standard'/'Deluxe'/'Suite' instead of active 'VIP'/'Standar'/'Ekonomi' (expected D5 guard!).
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 -f "d:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-03-initial-room-type-tariffs.up.sql"
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 -f "d:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-04-early-checkin-zero.up.sql"
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 -f "d:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-05-property-cutoff-0000.up.sql"
+   .\scripts\m2-apply.ps1 -SqlFile "D:\Sistem Manajemen Hotel\hotel-app\scripts\fixtures\m2-roomtypes-fixture.sql"
+   .\scripts\m2-apply.ps1 -SqlFile "D:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-01-property-checkin-1300.up.sql"
+   .\scripts\m2-apply.ps1 -SqlFile "D:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-02-taxconfig-zero.up.sql"
+   .\scripts\m2-apply.ps1 -SqlFile "D:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-03-initial-room-type-tariffs.up.sql"
+   .\scripts\m2-apply.ps1 -SqlFile "D:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-04-early-checkin-zero.up.sql"
+   .\scripts\m2-apply.ps1 -SqlFile "D:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-05-property-cutoff-0000.up.sql"
+   pnpm --dir "D:\Sistem Manajemen Hotel\hotel-app" exec tsx scripts/reconcile-rooms-dry-run.ts
    ```
-5. **Run read-only room reconciliation dry-run (`CONFIRM_DB_HOST` enforced):**
+
+   `data-01`–`data-05` remain **legacy / Option-A-only**. Do not run them in the Option-B fresh-build rehearsal or on production. Do not use the M2B production seed in this restored-copy test.
+5. Roll back legacy data scripts in reverse order, then roll back the M2 schema only if the rehearsal requires it:
+
    ```powershell
-   pnpm --dir "d:\Sistem Manajemen Hotel\hotel-app" exec tsx scripts/reconcile-rooms-dry-run.ts
+   .\scripts\m2-apply.ps1 -SqlFile "D:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-05-property-cutoff-0000.down.sql"
+   .\scripts\m2-apply.ps1 -SqlFile "D:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-04-early-checkin-zero.down.sql"
+   .\scripts\m2-apply.ps1 -SqlFile "D:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-03-initial-room-type-tariffs.down.sql"
+   .\scripts\m2-apply.ps1 -SqlFile "D:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-02-taxconfig-zero.down.sql"
+   .\scripts\m2-apply.ps1 -SqlFile "D:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-01-property-checkin-1300.down.sql"
+   .\scripts\m2-apply.ps1 -SqlFile "D:\Sistem Manajemen Hotel\hotel-app\prisma\migrations\20261129000000_hotel_dinar_m2\rollback.sql"
    ```
-6. **Roll back data scripts in reverse order + run `rollback.sql`, then compare row counts:**
-   ```powershell
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 -f "d:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-05-property-cutoff-0000.down.sql"
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 -f "d:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-04-early-checkin-zero.down.sql"
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 -f "d:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-03-initial-room-type-tariffs.down.sql"
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 -f "d:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-02-taxconfig-zero.down.sql"
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 -f "d:\Sistem Manajemen Hotel\hotel-app\prisma\scripts\data-01-property-checkin-1300.down.sql"
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 `
-     -f "d:\Sistem Manajemen Hotel\hotel-app\prisma\migrations\20261129000000_hotel_dinar_m2\rollback.sql"
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 -v confirm_db_host="$env:CONFIRM_DB_HOST" `
-     -f "d:\Sistem Manajemen Hotel\hotel-app\scripts\verify-m2.sql" > "$env:TEMP\post_rollback_counts.txt"
-   ```
-   - **Expected:** All 9 M2 tables are gone; baseline row counts match `pre_counts.txt` (`TaxConfig` has `+1` deactivated row `'taxconfig-dinar-zero-20261129'` per `D5` non-deletion rule).
-7. **Re-apply `migration.sql` once** and run `scripts/verify-m2.sql` to confirm clean re-application after rollback:
-   ```powershell
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 `
-     -f "d:\Sistem Manajemen Hotel\hotel-app\prisma\migrations\20261129000000_hotel_dinar_m2\migration.sql"
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 -v confirm_db_host="$env:CONFIRM_DB_HOST" `
-     -f "d:\Sistem Manajemen Hotel\hotel-app\scripts\verify-m2.sql"
-   ```
+
+   `rollback.sql` drops M2 tables and data. Take a verified backup before applying it.
+
+## 4. Stop Gate
+
+Do not start M2A. Stop after the file review and fresh-build rehearsal instructions; await owner confirmation of the room mapping before any M2B production-seed apply.

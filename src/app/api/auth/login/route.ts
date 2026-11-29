@@ -29,6 +29,7 @@ export async function POST(request: NextRequest) {
         role: true,
         aktif: true,
         passwordHash: true,
+        mustChangePassword: true,
       },
     })
 
@@ -47,7 +48,8 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const mustChangePassword = await isKnownSeedDefaultPassword(password)
+    const mustChangePassword =
+      user.mustChangePassword || (await isKnownSeedDefaultPassword(password))
 
     const token = generateToken({
       id: user.id,

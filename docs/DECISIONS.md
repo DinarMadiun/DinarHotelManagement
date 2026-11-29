@@ -2,14 +2,14 @@
 
 Last updated: 2026-11-29
 
-This document records the authoritative **Consolidated Work Order** and **M2 Review Rulings (`Items 1–9`)**, client answers, scope trims (`A1–A4`), whole-Rupiah rounding rules (`Item 9`), security & operational rulings (`B1–B6`, `Items 2–7`), the pre-`M5`/`M7` spreadsheet decision gate (`Item 1`), **UNCONFIRMED** client settings, and the mandatory **Go-Live Checklist (`D`)**.
+This document records the authoritative **Consolidated Work Order**, M2 review rulings, chosen fresh-database go-live strategy, security & operational decisions, the pre-`M5`/`M7` spreadsheet decision gate, remaining **UNCONFIRMED** settings, and the mandatory **Go-Live Checklist (`D`)**.
 
 ---
 
 ## 1. Confirmed Client Context & Core Rulings (2026-11-29)
 
 1. **Production Environment Status:**
-   - The current production database holds **DUMMY data only** until go-live; real hotel data enters **only** after `M0–M7` are accepted and every Go-Live Checklist gate (`Section 7`) passes.
+   - The current production database holds **DUMMY data only** and is **not** the go-live target. Client chose go-live database option B: a fresh production database. Real hotel data enters only after `M0–M7` and every Go-Live Checklist gate (`Section 7`) pass.
    - The GitHub repository (`ErzAaaa/Sistem-Manajemen-Hotel`) **was public** (treat any literal in past commits as public) and **will become private** (re-verify Vercel's GitHub App integration after changing visibility).
    - The application is used **ONLY from the hotel PC**.
    - The legacy Excel guest/payment book **must be importable** (`R9` / `M7`) before go-live, then retained as a read-only archive.
@@ -33,13 +33,14 @@ This document records the authoritative **Consolidated Work Order** and **M2 Rev
 6. **Arrival Datetime & Payment Date Editing (`B4`, `D7`):**
    - Staff may set actual arrival datetime (`actualCheckIn`) and payment datetime (`Payment.tanggal`, default `now()`), **bounded to the open WIB business day** (writes into a `CLOSED` `DailyClose` day rejected), writing `AuditLog` (`dataBefore`/`dataAfter`).
 7. **Cash-Basis Daily Result, `"Setoran & Selisih Kas"` & Expense Approval (`R7`, `A3`, `D6`, `Item 3`, `Item 6`):**
-   - `labaKas = uangMasuk - pengeluaran` on WIB `cutOffHariBisnis` (`'00:00'` WIB **UNCONFIRMED**, applied at `M5` cut-over via `data-05`). Closed `DailyClose` rows (`calcVersion`: `'LEGACY_UTC_V1'` vs `'WIB_CASH_V2'`) are **never recomputed**.
+   - `labaKas = uangMasuk - pengeluaran` on WIB `cutOffHariBisnis = '00:00'` for the fresh production seed. Legacy `data-05` is Option-A-only. Closed `DailyClose` rows (`calcVersion`: `'LEGACY_UTC_V1'` vs `'WIB_CASH_V2'`) are **never recomputed**.
    - **`"Setoran & Selisih Kas"` (`A3`, `Item 6`):** Stores `kasDiharapkan`, `kasFisikHitung`, `selisihKas`, and `catatanSetoran` on `DailyClose` (`AuditLog` on close); **all four fields are stripped at field level in every API response unless `"Kunci Keuangan"` is unlocked** (included in the `M2A.4` permission matrix).
    - **Expense Approval Decision (`Item 3`):** Recommended & planned for `M2A`/`M5` — **remove the pending-approval gate on new expenses** (`POST /api/pengeluaran` records `statusApproval = 'APPROVED'`, `approvedById = user.id` immediately for the single working role so `>= Rp 1.000.000` cash expenses are never stuck in `PENDING` limbo or omitted from same-day `uangKeluar` / `kasDiharapkan`), while preserving the `statusApproval` column, existing rows, `AuditLog` entry, and keeping `PUT /api/pengeluaran/[id]` behind `"Kunci Keuangan"` so any legacy `PENDING` row can still be resolved without destructive migration.
 8. **Single Role, `"Kunci Keuangan"` & Serverless Login Throttling (`R8`, `B3`, `B5`, `Item 5`):**
    - **Single Role (`B5`):** Central mapping in `src/lib/permissions.ts` (`can()` default `DENY`; zero role labels/badges/selectors in UI; `/` -> `/reservasi` with no financial widgets; `git grep` gate).
    - **DB Login Throttling & Safe `LoginAttemptLog` (`B3`, `Item 5`):**
-     - `LoginAttemptLog` **never stores an unknown/mistyped username verbatim** (preventing accidental logging of pasted passwords!): PostgreSQL `CHECK` constraint `"LoginAttemptLog_unknown_no_verbatim_check"` enforces `matchedUsername` is stored **only** when `userId IS NOT NULL`, while unknown inputs store `unknownUsernameHash` (SHA-256) + `unknownUsernameLen` only.
+     - `LoginAttemptLog` **never stores an unknown/mistyped username verbatim** (preventing accidental logging of pasted passwords!): unknown inputs store only an HMAC-SHA256 digest in `unknownUsernameHash` plus `unknownUsernameLen`; `LOGIN_ATTEMPT_HMAC_SECRET` is a server-side 32-byte key (64 hex characters) and missing/malformed configuration fails closed. Matched usernames are stored only when `userId IS NOT NULL`.
+     - `LoginAttemptLog` and expired `LoginThrottle` rows are purged after 90 days by `scripts/purge-login-retention.ts` (dry-run by default); throttle rows still under an active lock are retained. The client IP is personal data and is not retained indefinitely.
      - Client IP is read **only** from platform-trusted headers (`x-vercel-forwarded-for` on Vercel / `cf-connecting-ip` on Cloudflare), **never** from raw client-spoofable `x-forwarded-for`.
      - Progressive delay + temporary lockout per-IP (`ip:<addr>`) and per-username (`user:<username>`) in `LoginThrottle`, paired with developer unlock CLI `scripts/reset-login-throttle.ts`.
      - **Public-Reachability DoS Note:** While the app URL remains publicly reachable on the internet (before Go-Live Gate `v`), any per-username lockout carries a targeted account-lockout DoS risk if an attacker floods a known staff username from multiple IPs; progressive short backoff (e.g. `5s -> 15s -> 60s -> 5m` cap) + `scripts/reset-login-throttle.ts` mitigates impact until Gate `v` restricts network access to the hotel PC.
@@ -59,7 +60,8 @@ This document records the authoritative **Consolidated Work Order** and **M2 Rev
      - Matches `prisma/seed.ts` counts on all master tables: `Property: 1`, `TaxConfig: 1`, `User: 4`, `RoomType: 3`, `Room: 11`, `RatePlan: 4`, `ExpenseCategory: 12`.
      - Zero guest/operational rows: `Guest: 0`, `Reservation: 0`, `Folio: 0`, `FolioCharge: 0`, `Payment: 0`, `Expense: 0`, `RecurringExpense: 0`, `PettyCash: 0`, `RateCalendar: 0`.
      - **Rows beyond `seed.ts`:** `AuditLog: 6` and `DailyClose: 1` (created during local dev UI testing on `2026-11-26`, containing zero guest PII).
-   - **Proposed Git Cleanup (Do Not Rewrite History):** Run `git rm --cached prisma/dev.db` and add `prisma/*.db` + `prisma/*.db-journal` to `.gitignore` once approved.
+   - **Git Cleanup (No History Rewrite):** Completed in commit `5ccc5c8`: `prisma/dev.db` is untracked and `prisma/*.db` + `prisma/*.db-journal` are ignored.
+   - **Sequence Helper Rename:** Completed separately in commit `90b6683`: `invoice-number.*` was renamed to `sequence-number.*` with no behavior change.
 3. **Git History Hygiene (`B6`):** Zero `.env*` files or connection strings in git history; `prisma/seed.ts` (`d21f83c`) held the plaintext seed password while public (mitigated via `scripts/secure-seed-accounts.ts --apply` + private repo transition).
 
 ---
@@ -104,8 +106,7 @@ This document records the authoritative **Consolidated Work Order** and **M2 Rev
 
 1. **`RUMUS SETORAN` Formula & Per-Shift vs. Daily Handover (`A3`):** `setoranRumusMode` (`'TUNAI_MIN_TUNAI_EXPENSE'` default) + `kasAwalSetoran = 0`; daily only (per-shift UNCONFIRMED).
 2. **Legacy Excel Exact Column Layout, `"TF"` Marker & `REDODRZ` Sheet (`C2`):** Interactive mapping wizard + `ImportMappingTemplate`; `"TF"` -> `TRANSFER` else `TUNAI` `[ASSUMPTION]`; `REDODRZ` -> `REDDOORZ` `[ASSUMPTION]`.
-3. **Business-Day Cut-Off (`cutOffHariBisnis = '00:00'` WIB — `D6`):** UNCONFIRMED; applied at `M5` cut-over via `data-05`.
-4. **21-Room Mapping (`R2`), `"Buku Tamu No."` Format (`R5`), Over-2-Guest Mode (`REPLACEMENT` vs `SURCHARGE`), Children Count, Max Guests, Hotel Name Spelling, Phone Area Code (`0351`), Signer Name, Address Required for All Guests, Write-Only Expense Entry Without Key, Local Hotel Tax (`PBJT`).**
+3. **21-Room Mapping (`R2`)** must still be confirmed by the owner before M2B production seed apply; **room facilities** also need owner review. `"Buku Tamu No."` Format (`R5`), Over-2-Guest Mode (`REPLACEMENT` vs `SURCHARGE`), Children Count, Max Guests, Phone Area Code (`0351`), Signer Name, Address Required for All Guests, Write-Only Expense Entry Without Key, and Local Hotel Tax (`PBJT`) remain unconfirmed.
 
 ---
 
@@ -118,7 +119,27 @@ This document records the authoritative **Consolidated Work Order** and **M2 Rev
 - [ ] **(iii) Side-by-Side Parallel Run (`Excel` + `App`):** Matching daily totals (`uangMasuk`, `pengeluaran`, `labaKas`, `"Setoran & Selisih Kas"`). *Proposed duration:* **7 consecutive business days** (partner decides).
 - [ ] **(iv) Verified Backup & Restore Drill:** Automated daily backup + end-to-end restore drill verified with `scripts/verify-m2.sql`.
 - [ ] **(v) Deployment Network Restriction & Private Repository:** GitHub repo switched to **Private** (Vercel Git integration re-checked) AND access restricted to the hotel PC (Local Hosting on Hotel PC vs. Cloud Hosting behind Cloudflare Zero Trust / Vercel Protection).
-- [ ] **(vi) Production Secrets & Account Hygiene Verified:** Strong `NEXTAUTH_SECRET` set; unused seed accounts disabled via `scripts/secure-seed-accounts.ts --apply`; strong 256-bit `ENCRYPTION_KEY` rotated via `scripts/rotate-encryption-key.ts --apply` and backed up.
+- [ ] **(vi) Production Secrets & Account Hygiene Verified:** Fresh `NEXTAUTH_SECRET`, `ENCRYPTION_KEY`, and `LOGIN_ATTEMPT_HMAC_SECRET` set in deployment env; new accounts created with `scripts/create-admin-account.ts --apply` and forced password change; no seed accounts or demo data.
 - [ ] **(vii) Hotel Tax (`PBJT`) Confirmed:** Written confirmation from accountant / Bapenda Madiun.
 
-*After all 7 gates pass: wipe dummy data, import the final Excel archive once (`diff = 0`), keep the Excel file as a **read-only archive**, and begin live operations.*
+*After all 7 gates pass: import the final Excel archive once (`diff = 0`), keep the Excel file as a **read-only archive**, and begin live operations. The old dummy database is not wiped into the new database.*
+
+---
+
+## 8. Go-Live Database Strategy (Client Decision: Option B)
+
+The client chose **Option B — a fresh production database**. The hosting location is still open: either a new Supabase project or local PostgreSQL. Do not decide the hosting location as part of this review.
+
+- **Option A — Migrate the existing dummy database (not chosen):** Requires a verified backup and restore, raw `migration.sql` application, and legacy `data-01`–`data-05` scripts on the existing database; exact row-count/reconciliation checks; removal of dummy rows and seed accounts; rotation of all secrets; and verification that public-era audit logs are acceptable. This option carries forward dummy data and audit history. `data-01`–`data-05` are legacy / Option-A-only and are not part of the selected fresh-build rehearsal.
+- **Option B — Fresh production database (chosen):** Create a new Supabase project or a fresh local PostgreSQL database; build from the final master baseline DDL plus `migration.sql`; apply the M2B production seed (21 rooms/types, tariffs, tax, settings, trimmed expense categories) only after owner confirmation of the room mapping; create new accounts separately with random one-time passwords and forced password change; set fresh secrets; run `verify-m2.sql`, boot the app, and smoke-test before cutover. The database receives no users from the seed and no demo/operational data. Dummy rows, legacy seed accounts, and public-era audit logs remain behind in the old database and are not copied.
+- **Production seed scope:** `prisma/seed.ts` remains for local development only. `scripts/m2b-production-seed.sql` replaces it for production and is dry-run by default via `scripts/m2b-seed.ps1`; production apply additionally requires `-ConfirmRoomMapping`. A guarded dry-run-default rollback is provided via `scripts/m2b-seed.ps1 -Rollback`.
+- **Room mapping in the seed (unconfirmed; do not apply yet):** VIP `01`–`10`; Ekonomi `11`, `12A`, `12`, `14`–`17`; Standar `18`–`21`; no room `13`. The seed includes provisional facilities which must also be reviewed.
+- **New users:** `scripts/create-admin-account.ts` is separate from the seed, generates a random 256-bit password, displays it once after successful creation, and sets `mustChangePassword = true`.
+- **M2 rehearsal:** The empty-scratch fresh-build rehearsal is required before go-live. Until the room mapping is confirmed, do not apply the production seed; the rehearsal must stop at that gate.
+
+## 9. CUTOVER
+
+1. Set the **new** `DATABASE_URL` and `DIRECT_URL`, `NEXTAUTH_SECRET`, `ENCRYPTION_KEY`, and `LOGIN_ATTEMPT_HMAC_SECRET` in the deployment environment for the new database.
+2. Release M0 and the new application code **only against the new database**; verify app startup and smoke tests there before allowing live use.
+3. Keep the old deployment protected or disabled while cutover is in progress.
+4. After go-live, remove the old database and the old Vercel environment variables. Do not point the new deployment at the old database at any point.

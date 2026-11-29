@@ -26,8 +26,16 @@
 
 - [x] **Task M2.1 (`A1–A3`, `B3`, `C2d`, `Item 5`):** Updated `prisma/schema.prisma`, `migration.sql`, and `rollback.sql` (`Invoice` & alternative late-checkout modes removed; `Property.setoranRumusMode`/`kasAwalSetoran` & `DailyClose.kasDiharapkan`/`kasFisikHitung`/`selisihKas`/`catatanSetoran` added; `LoginThrottle` + safe `LoginAttemptLog` with `LoginAttemptLog_unknown_no_verbatim_check` added; `ImportMappingTemplate` + `ImportBatch` + nullable `importBatchId` added).
 - [x] **Task M2.2 (`B2`, `Item 4`, `Item 8`):** Delivered fail-closed `src/lib/crypto.ts`, `src/lib/encryption-key-rotation.ts` + `scripts/rotate-encryption-key.ts` (dry-run default, transactional `--apply`, `CONFIRM_DB_HOST` guard), `scripts/verify-m2.sql` (read-only, `CONFIRM_DB_HOST` guard), and updated `scripts/reconcile-rooms-dry-run.ts` (`CONFIRM_DB_HOST` guard).
-- [x] **Task M2.3 (TDD, `A1`, `B1`, `Items 6, 7, 9`):** Trimmed `Invoice` helpers from `src/lib/invoice-number.ts` and proved all `visit-folio` scenarios (`15 & 17 = 160.000`, `VIP 180.000 + Ekonomi 80.000 = 260.000`, odd `100.001` whole-Rupiah rounding, independent room check-out, atomic grouped payment void + `AuditLog`, single-room `10%` late fee hidden in print view without `"Kunci Keuangan"` & shown when unlocked, lazy `Kunjungan`, and exact `M7` batch rollback order preserving matched existing `Guest` rows).
-- [ ] **STOP GATE:** Partner runs [docs/RUNBOOK-M2-TEST.md](../../RUNBOOK-M2-TEST.md) and approves starting `M2A`. *(Optional git hygiene once approved: `git rm --cached prisma/dev.db` + add `prisma/*.db*` to `.gitignore` per `Item 2`).*
+- [x] **Task M2.3 (TDD, `A1`, `B1`, `Items 6, 7, 9`):** Trimmed deferred invoice helpers from `src/lib/sequence-number.ts` and proved all `visit-folio` scenarios (`15 & 17 = 160.000`, `VIP 180.000 + Ekonomi 80.000 = 260.000`, odd `100.001` whole-Rupiah rounding, independent room check-out, atomic grouped payment void + `AuditLog`, single-room `10%` late fee hidden in print view without `"Kunci Keuangan"` & shown when unlocked, lazy `Kunjungan`, and exact `M7` batch rollback order preserving matched existing `Guest` rows).
+- [x] **Task M2.4 (M2 safety review):** Added guarded SQL application, HMAC-SHA256 unknown-username hashing, `RESTRICT` on login-attempt users, 90-day login retention, and count/row-number-only ImportBatch summary support.
+- [ ] **STOP GATE:** Partner runs [docs/RUNBOOK-M2-TEST.md](../../RUNBOOK-M2-TEST.md) and accepts M2. Git hygiene is already complete in commit `5ccc5c8`. Do not start M2A as part of this review.
+
+## Milestone M2B — Fresh Production Seed (Awaiting Owner Room-Mapping Confirmation)
+
+- [x] **Task M2B.1:** Added scratch-only guarded room fixture for the legacy data-script rehearsal; it creates the corrected 21-room mapping and three target room types outside `prisma/migrations`.
+- [x] **Task M2B.2:** Added the dry-run-default, host-guarded production seed workflow and guarded rollback for property settings, zero tax, room types/facilities, 21 rooms, initial tariffs, and trimmed expense categories. It creates no users or demo rows and requires explicit `-ConfirmRoomMapping` for apply.
+- [x] **Task M2B.3:** Added separate one-time admin account creation with a random password and `mustChangePassword`.
+- [ ] **STOP GATE:** Do not apply the production seed until the owner confirms the room mapping and facilities. Complete the fresh-build rehearsal, then stop; do not start M2A.
 
 ---
 
@@ -79,5 +87,6 @@
 
 - [ ] **Task M7.0 (STOP GATE — `Item 1` Spreadsheet Reader Confirmation):** Confirm approved reader (`Option a` pinned library vs `Option b` CSV UTF-8 workflow) with strict size/entry/ratio limits, macro & external-link rejection, and parse timeout.
 - [ ] **Task M7.1 (TDD, `C2b`, `C2f`):** Configurable WIB date/Indonesian-month/amount/multi-room parser (cached values only, never logs cell contents, masks IDs in preview, routes ambiguous rows to `"Perlu Ditinjau"`).
+- [x] **M7 privacy rule (TDD):** `ImportBatch.summaryJson` and every review list contain row numbers and counts only; never persist or display source cell contents. Focused test covers the count/row-only summary shape.
 - [ ] **Task M7.2 (TDD, `C2c–C2e`, `Item 7`):** Transactional importer (`Guest` — **never setting `importBatchId` on matched existing guests**; `Kunjungan`, `Reservation`, `Folio`, `FolioCharge`, `Payment` on payment date; duplicate skip; pre/post-commit reconciliation `diff = 0`; `AuditLog` `IMPORT`) + conditional batch rollback executing exact delete order `FolioCharge -> Payment -> Folio -> Reservation -> Kunjungan -> Guest`.
 - [ ] **Task M7.3 (`C2a`, `C2g`):** Key-gated `/impor-excel` wizard (`Upload -> Sheet/Header -> Map/Template -> Preview/Reconcile -> Commit`) + full synthetic test suite (`27/10 = 180.000`, `28/10 = 320.000`, duplicate skip, bad date review, `"=cmd"` neutralized, `403` locked, rollback allowed/blocked/existing-guest preserved, `5,000`-row perf). Stop & report before Go-Live Checklist.

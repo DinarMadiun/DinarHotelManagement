@@ -12,23 +12,19 @@
   \q 1
 \endif
 
-SELECT
-  :'confirm_db_host' AS confirmed_host,
-  :'HOST' AS connected_psql_host
+SELECT (
+  btrim(:'confirm_db_host') <> ''
+  AND btrim(:'HOST') <> ''
+  AND btrim(:'confirm_db_host') = btrim(:'HOST')
+) AS host_guard_ok
 \gset
 
-DO $$
-BEGIN
-  IF btrim(:'confirmed_host') = '' THEN
-    RAISE EXCEPTION 'Refusing to run verify-m2.sql: confirm_db_host must be non-empty.';
-  END IF;
-  IF btrim(:'connected_psql_host') <> '' AND btrim(:'confirmed_host') <> btrim(:'connected_psql_host') THEN
-    RAISE EXCEPTION 'Refusing to run verify-m2.sql: connected psql host "%" does not match CONFIRM_DB_HOST="%".',
-      :'connected_psql_host', :'confirmed_host';
-  END IF;
-  RAISE NOTICE 'Host guard passed: connected_psql_host="%" matches CONFIRM_DB_HOST="%"',
-    :'connected_psql_host', :'confirmed_host';
-END $$;
+\if :host_guard_ok
+  \echo 'Host guard passed: psql host matches CONFIRM_DB_HOST.'
+\else
+  \echo 'ERROR: psql host is empty or does not match CONFIRM_DB_HOST.'
+  \q 1
+\endif
 
 BEGIN TRANSACTION READ ONLY;
 
@@ -70,6 +66,7 @@ WHERE schemaname = 'public'
     'LoginAttemptLog_createdAt_idx',
     'LoginAttemptLog_userId_createdAt_idx',
     'LoginAttemptLog_unknownUsernameHash_createdAt_idx',
+    'LoginThrottle_updatedAt_idx',
     'FinancialUnlockSession_userId_expiresAt_idx'
   )
 ORDER BY indexname;

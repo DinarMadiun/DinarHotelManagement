@@ -9,6 +9,9 @@
 BEGIN;
 
 -- 1. Additive settings & open-rule columns on Property (A1, A2, A3, A4, D6, R4, R6)
+ALTER TABLE "User"
+  ADD COLUMN "mustChangePassword" BOOLEAN NOT NULL DEFAULT false;
+
 ALTER TABLE "Property"
   ALTER COLUMN "cutOffHariBisnis" SET DEFAULT '00:00',
   ADD COLUMN "rekeningTransfer" TEXT,
@@ -285,6 +288,9 @@ CREATE TABLE "LoginThrottle" (
   CONSTRAINT "LoginThrottle_failedCount_check" CHECK ("failedCount" >= 0)
 );
 
+CREATE INDEX "LoginThrottle_updatedAt_idx"
+  ON "LoginThrottle"("updatedAt");
+
 CREATE TABLE "LoginAttemptLog" (
   "id" TEXT NOT NULL,
   "userId" TEXT,
@@ -299,11 +305,13 @@ CREATE TABLE "LoginAttemptLog" (
   CONSTRAINT "LoginAttemptLog_unknown_no_verbatim_check" CHECK (
     ("userId" IS NOT NULL AND "unknownUsernameHash" IS NULL AND "unknownUsernameLen" IS NULL)
     OR
-    ("userId" IS NULL AND "matchedUsername" IS NULL AND ("unknownUsernameLen" IS NULL OR "unknownUsernameLen" >= 0))
+    ("userId" IS NULL AND "matchedUsername" IS NULL AND "unknownUsernameHash" IS NOT NULL
+      AND "unknownUsernameHash" ~ '^[0-9a-f]{64}$' AND "unknownUsernameLen" IS NOT NULL
+      AND "unknownUsernameLen" >= 0)
   ),
   CONSTRAINT "LoginAttemptLog_userId_fkey"
     FOREIGN KEY ("userId") REFERENCES "User"("id")
-    ON DELETE SET NULL ON UPDATE CASCADE
+    ON DELETE RESTRICT ON UPDATE CASCADE
 );
 
 CREATE INDEX "LoginAttemptLog_createdAt_idx"

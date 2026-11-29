@@ -15,6 +15,7 @@ DROP TABLE IF EXISTS "FinancialUnlockSession";
 DROP TABLE IF EXISTS "FinancialSecurityConfig";
 
 -- 2. Drop LoginAttemptLog and LoginThrottle
+DROP INDEX IF EXISTS "LoginThrottle_updatedAt_idx";
 DROP INDEX IF EXISTS "LoginAttemptLog_unknownUsernameHash_createdAt_idx";
 DROP INDEX IF EXISTS "LoginAttemptLog_userId_createdAt_idx";
 DROP INDEX IF EXISTS "LoginAttemptLog_createdAt_idx";
@@ -117,5 +118,8 @@ ALTER TABLE "Property"
   DROP COLUMN IF EXISTS "over2RateMode",
   DROP COLUMN IF EXISTS "namaPenandatangan",
   DROP COLUMN IF EXISTS "rekeningTransfer";
+
+ALTER TABLE "User"
+  DROP COLUMN IF EXISTS "mustChangePassword";
 
 COMMIT;

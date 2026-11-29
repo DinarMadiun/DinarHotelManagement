@@ -69,7 +69,7 @@ describe('M0 B2: fail-closed JWT secret (NEXTAUTH_SECRET)', () => {
   })
 })
 
-describe('M0 B1: forced password change without DB column or plaintext password in app code', () => {
+describe('M0 B1: forced password change without plaintext password in app code', () => {
   beforeEach(() => {
     process.env.NEXTAUTH_SECRET = 'vitest-strong-secret-key-at-least-32-bytes'
   })

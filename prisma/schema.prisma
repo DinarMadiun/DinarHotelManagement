@@ -14,15 +14,16 @@ datasource db {
 // ==================== EPIC 8: Auth & Security ====================
 
 model User {
-  id           String   @id @default(uuid())
-  username     String   @unique
-  email        String?  @unique
-  passwordHash String
-  nama         String
-  role         String   @default("RESEPSIONIS") // OWNER, MANAJER, RESEPSIONIS, ADMIN_KEUANGAN
-  aktif        Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id                 String   @id @default(uuid())
+  username           String   @unique
+  email              String?  @unique
+  passwordHash       String
+  nama               String
+  role               String   @default("RESEPSIONIS") // OWNER, MANAJER, RESEPSIONIS, ADMIN_KEUANGAN
+  aktif              Boolean  @default(true)
+  mustChangePassword Boolean  @default(false)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
   auditLogs               AuditLog[]
   dailyCloses             DailyClose[]
@@ -64,14 +65,16 @@ model LoginThrottle {
   windowStartAt DateTime  @default(now())
   lockedUntil   DateTime?
   updatedAt     DateTime  @updatedAt
+
+  @@index([updatedAt])
 }
 
 model LoginAttemptLog {
   id                  String   @id @default(uuid())
   userId              String?
-  user                User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  user                User?    @relation(fields: [userId], references: [id], onDelete: Restrict)
   matchedUsername     String?  // Populated ONLY when userId IS NOT NULL
-  unknownUsernameHash String?  // SHA-256 hex digest when userId IS NULL (never stores mistyped passwords verbatim)
+  unknownUsernameHash String?  // HMAC-SHA256 hex digest when userId IS NULL; keyed by LOGIN_ATTEMPT_HMAC_SECRET
   unknownUsernameLen  Int?     // Length of unknown input when userId IS NULL
   success             Boolean
   failureReason       String?
@@ -230,7 +233,7 @@ model ImportBatch {
   importedRowCount      Int       @default(0)
   skippedDuplicateCount Int       @default(0)
   needsReviewCount      Int       @default(0)
-  summaryJson           String
+  summaryJson           String    // Counts and review row numbers only; never spreadsheet cell contents
   status                String    @default("COMMITTED") // COMMITTED, ROLLED_BACK
   rolledBackAt          DateTime?
   rolledBackById        String?

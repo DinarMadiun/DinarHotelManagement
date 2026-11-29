@@ -77,7 +77,7 @@ export async function POST(request: NextRequest) {
     const newPasswordHash = await hashPassword(newPassword)
     await prisma.user.update({
       where: { id: dbUser.id },
-      data: { passwordHash: newPasswordHash },
+      data: { passwordHash: newPasswordHash, mustChangePassword: false },
       select: { id: true },
     })
 
