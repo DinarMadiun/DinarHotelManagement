@@ -1,11 +1,11 @@
 import { describe, it, expect } from 'vitest'
-import * as bukuTamuSeq from '../invoice-number'
+import * as bukuTamuSeq from '../sequence-number'
 import {
   formatBukuTamuDisplay,
   getBukuTamuPeriodKey,
   createInMemoryLockedBukuTamuStore,
   assignVisitBukuTamuNumber,
-} from '../invoice-number'
+} from '../sequence-number'
 
 describe('A1 & A5: BUKU_TAMU SequenceCounter & display (Invoice deferred & removed)', () => {
   it('does not expose deferred digital Invoice numbering helpers (A1)', () => {
