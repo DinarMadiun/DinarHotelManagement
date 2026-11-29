@@ -31,6 +31,9 @@ model User {
   payments       Payment[]
   reservations   Reservation[]
   expenseApprovals Expense[]    @relation("ApprovedBy")
+  createdRoomTypeTariffs RoomTypeTariff[]
+  createdInvoices Invoice[]     @relation("InvoiceCreatedBy")
+  voidedInvoices  Invoice[]     @relation("InvoiceVoidedBy")
 }
 
 model AuditLog {
@@ -62,6 +65,16 @@ model Property {
   mataUang        String   @default("IDR")
   telepon         String?
   email           String?
+  rekeningTransfer           String?
+  namaPenandatangan          String?
+  over2RateMode              String   @default("REPLACEMENT") // REPLACEMENT, SURCHARGE
+  childrenCountTowardOver2   Boolean  @default(true)
+  maxGuestsPerRoom           Int?
+  earlyCheckInFeePerHour     Float    @default(10000)
+  lateCheckOutMode           String   @default("FLAT_PCT") // FLAT_PCT, HOURLY_PCT
+  lateCheckOutPct            Float    @default(10)
+  requireAddressForAllGuests Boolean  @default(false)
+  invoiceNumberPrefix        String   @default("BP")
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 }
@@ -78,6 +91,23 @@ model RoomType {
 
   rooms      Room[]
   ratePlans  RatePlan[]
+  tariffs    RoomTypeTariff[]
+}
+
+model RoomTypeTariff {
+  id              String   @id @default(uuid())
+  roomTypeId      String
+  roomType        RoomType @relation(fields: [roomTypeId], references: [id])
+  tarifDasar      Float    // Up to 2 guests (Rupiah)
+  tarifLebih2Tamu Float    // Over 2 guests (Rupiah)
+  berlakuSejak    DateTime // UTC instant; selected by stay check-in timestamp
+  createdById     String?
+  createdBy       User?    @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([roomTypeId, berlakuSejak])
+  @@index([roomTypeId, berlakuSejak(sort: Desc)])
 }
 
 model Room {
@@ -215,7 +245,8 @@ model Reservation {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
-  folio Folio?
+  folio    Folio?
+  invoices Invoice[]
 }
 
 // ==================== EPIC 5: Folio & Kasir ====================
@@ -234,6 +265,44 @@ model Folio {
 
   charges  FolioCharge[]
   payments Payment[]
+  invoices Invoice[]
+}
+
+model InvoiceCounter {
+  periodeUrutan String   @id // YYYYMM in Asia/Jakarta (WIB)
+  lastNomorUrut Int      @default(0)
+  updatedAt     DateTime @updatedAt
+}
+
+// Partial unique indexes on (reservationId) WHERE status = 'ISSUED' and
+// (folioId) WHERE status = 'ISSUED' are enforced in SQL migration.
+model Invoice {
+  id                String    @id @default(uuid())
+  nomorInvoice      String    @unique
+  periodeUrutan     String
+  nomorUrut         Int
+  status            String    @default("ISSUED") // ISSUED, VOID
+  tanggalTerbit     DateTime  @default(now())
+  reservationId     String
+  reservation       Reservation @relation(fields: [reservationId], references: [id])
+  folioId           String
+  folio             Folio       @relation(fields: [folioId], references: [id])
+  snapshotJson      String
+  createdById       String
+  createdBy         User        @relation("InvoiceCreatedBy", fields: [createdById], references: [id])
+  voidReason        String?
+  voidedAt          DateTime?
+  voidedById        String?
+  voidedBy          User?       @relation("InvoiceVoidedBy", fields: [voidedById], references: [id])
+  replacesInvoiceId String?     @unique
+  replacesInvoice   Invoice?    @relation("InvoiceReplacement", fields: [replacesInvoiceId], references: [id])
+  replacedByInvoice Invoice?    @relation("InvoiceReplacement")
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@unique([periodeUrutan, nomorUrut])
+  @@index([reservationId])
+  @@index([folioId])
 }
 
 model FolioCharge {
