@@ -1,11 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server'
 
-const JWT_SECRET = process.env.NEXTAUTH_SECRET || 'hotel-management-secret'
-
-// Routes yang bisa diakses tanpa login
+// Public routes accessible without authentication
 const PUBLIC_ROUTES = ['/login', '/api/auth/login']
 
-// Routes yang hanya bisa diakses role tertentu
+// Routes allowed while forced password change is pending
+const PASSWORD_CHANGE_ALLOWED_ROUTES = [
+  '/ganti-password',
+  '/api/auth/change-password',
+  '/api/auth/logout',
+  '/api/auth/me',
+]
+
+// Routes restricted by role
 const ROLE_RESTRICTED: Record<string, string[]> = {
   '/laporan': ['OWNER', 'MANAJER', 'ADMIN_KEUANGAN'],
   '/users': ['OWNER', 'MANAJER'],
@@ -18,6 +24,7 @@ interface JwtPayload {
   id: string
   username: string
   role: string
+  mustChangePassword?: boolean
   exp?: number
 }
 
@@ -85,6 +92,18 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next()
   }
 
+  // Fail closed when NEXTAUTH_SECRET is unset (never fall back to a hardcoded secret)
+  const jwtSecret = process.env.NEXTAUTH_SECRET?.trim()
+  if (!jwtSecret) {
+    if (pathname.startsWith('/api/')) {
+      return NextResponse.json(
+        { error: 'Konfigurasi autentikasi server belum lengkap' },
+        { status: 500 }
+      )
+    }
+    return NextResponse.redirect(new URL('/login', request.url))
+  }
+
   // Get auth token from cookie
   const token = request.cookies.get('auth-token')?.value
 
@@ -97,8 +116,8 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(loginUrl)
   }
 
-  // Verify JWT (Edge-compatible Web Crypto HS256)
-  const user = await verifyJwtHS256(token, JWT_SECRET)
+  // Verify JWT signature & expiry in Edge (DB User.aktif check runs in server/API layer)
+  const user = await verifyJwtHS256(token, jwtSecret)
   if (!user) {
     if (pathname.startsWith('/api/')) {
       return NextResponse.json({ error: 'Token tidak valid' }, { status: 401 })
@@ -106,6 +125,23 @@ export async function middleware(request: NextRequest) {
     const response = NextResponse.redirect(new URL('/login', request.url))
     response.cookies.delete('auth-token')
     return response
+  }
+
+  // Enforce forced password change for seeded default credentials
+  if (
+    user.mustChangePassword &&
+    !PASSWORD_CHANGE_ALLOWED_ROUTES.some((route) => pathname.startsWith(route))
+  ) {
+    if (pathname.startsWith('/api/')) {
+      return NextResponse.json(
+        {
+          error: 'Anda wajib mengganti password bawaan terlebih dahulu.',
+          code: 'PASSWORD_CHANGE_REQUIRED',
+        },
+        { status: 403 }
+      )
+    }
+    return NextResponse.redirect(new URL('/ganti-password', request.url))
   }
 
   // Check role restrictions

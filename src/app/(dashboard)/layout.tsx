@@ -11,6 +11,9 @@ export default async function DashboardLayout({
   if (!user) {
     redirect('/login')
   }
+  if (user.mustChangePassword) {
+    redirect('/ganti-password')
+  }
 
   return <DashboardShell user={user}>{children}</DashboardShell>
 }

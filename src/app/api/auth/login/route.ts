@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { verifyPassword, generateToken, hashPassword } from '@/lib/auth'
+import {
+  verifyPassword,
+  generateToken,
+  isKnownSeedDefaultPassword,
+  UserRole,
+} from '@/lib/auth'
 import { createAuditLog } from '@/lib/audit'
 
 export async function POST(request: NextRequest) {
@@ -17,6 +22,14 @@ export async function POST(request: NextRequest) {
 
     const user = await prisma.user.findUnique({
       where: { username },
+      select: {
+        id: true,
+        username: true,
+        nama: true,
+        role: true,
+        aktif: true,
+        passwordHash: true,
+      },
     })
 
     if (!user || !user.aktif) {
@@ -34,11 +47,14 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    const mustChangePassword = await isKnownSeedDefaultPassword(password)
+
     const token = generateToken({
       id: user.id,
       username: user.username,
       nama: user.nama,
-      role: user.role as 'OWNER' | 'MANAJER' | 'RESEPSIONIS' | 'ADMIN_KEUANGAN',
+      role: user.role as UserRole,
+      mustChangePassword,
     })
 
     await createAuditLog({
@@ -51,11 +67,13 @@ export async function POST(request: NextRequest) {
 
     const response = NextResponse.json({
       success: true,
+      mustChangePassword,
       user: {
         id: user.id,
         username: user.username,
         nama: user.nama,
         role: user.role,
+        mustChangePassword,
       },
     })
 

@@ -6,5 +6,8 @@ export default async function HomePage() {
   if (!user) {
     redirect('/login')
   }
+  if (user.mustChangePassword) {
+    redirect('/ganti-password')
+  }
   redirect('/laporan')
 }
