@@ -1,64 +1,69 @@
-# Architecture & Product Decisions Log (`Hotel Din.Ar` — Brief v3)
+# Architecture & Product Decisions Log (`Hotel Din.Ar` — Brief v3 + Q1 & Additions)
 
 Last updated: 2026-11-29
 
-This document records all client-confirmed rules from **Brief v3**, every item from earlier briefs/plans/commits that was superseded (with date and reason), out-of-scope PMS surfaces that are **hidden (never deleted)**, and decisions that remain **UNCONFIRMED** by the client (kept as configurable settings or gated behind confirmation).
+This document records all client-confirmed rules, partner-approved design decisions (including Q1 `"Buku Tamu No."`, supplementary receipts, server-side `"Kunci Keuangan"` singleton, and `M0` P0 security hotfix), superseded items with date and reason, out-of-scope PMS surfaces that are **hidden (never deleted)**, and decisions that remain **UNCONFIRMED** by the client (kept as configurable settings).
 
 ---
 
-## 1. Confirmed by the Client (Brief v3 — 2026-11-29)
+## 1. Confirmed by the Client & Partner Rulings (2026-11-29)
 
-1. **Zero Tax (`0%`):** Tariff-sheet prices are the final Rupiah amounts paid. The `10%` late check-out fee is a surcharge, not a tax. No tax lines are rendered when tax and service charge are both `0%`.
-2. **One Payment per Stay, No Deposit:** Deposit features are out of scope and will not be built.
-3. **Cash-Basis Daily Result Only (`labaKas`):** `labaKas = uangMasuk - pengeluaran` on the business date of payment/expense, tracked per payment method (`TUNAI`, `TRANSFER`, `REDDOORZ`). Accrual/operating profit (`labaOperasional`), `ADR`, and `RevPAR` are not built/shown.
-4. **Guest Address (`R1`):** Guest register requires an `"Alamat"` field (already implemented in M1; nullable for old rows showing `"-"`, required single-line ≤200 chars for new check-ins). Guest register scope covers staying and non-staying visitors (non-staying visitor definition still unconfirmed; not built yet).
-5. **One Price per Room Type (`R3`):** Tariffs live at `RoomType` level (`VIP`, `Standar`, `Ekonomi`) with `berlakuSejak` effective dates (`RoomTypeTariff` is the single source of truth; `RatePlan` kept untouched).
-6. **Password-Protected Financial Section (`R8` — `"Kunci Keuangan"`):** One combined operational user role (front desk + finance; one login per staff member for audit), with all financial lists/totals/reports and sensitive admin settings locked behind a separate salted-hash secret (`"Kunci Keuangan"`, 15-minute server-side unlock, rate-limited with temporary lockout, initialized via admin script with no default).
-7. **Early Check-In Is NOT Charged (`R4`, `R6`):** `earlyCheckInFeePerHour` remains an editable setting on `Property` but defaults to `0` (`OFF`); dawn arrivals (`04:00–07:15` WIB) pay the standard nightly rate with zero early check-in surcharge.
+1. **Zero Tax (`0%`):** Tariff-sheet prices are final Rupiah amounts paid. Late check-out `10%` is a surcharge, not a tax. No tax lines appear when tax and service charge are both `0%`.
+2. **One Payment per Initial Stay, No Deposit:** Deposit features are out of scope and will not be built.
+3. **Cash-Basis Daily Result Only (`labaKas`):** `labaKas = uangMasuk - pengeluaran` on the WIB business date (`cutOffHariBisnis`, default `00:00` WIB) of the payment/expense, tracked per payment method (`TUNAI`, `TRANSFER`, `REDDOORZ`). Accrual/operating profit (`labaOperasional`), `ADR`, and `RevPAR` are hidden (columns preserved).
+4. **Guest Address (`R1`):** Nullable in DB (old rows show `"-"`), required single-line ≤200 chars for new check-ins (completed in `M1`).
+5. **One Price per Room Type (`R3`):** `RoomTypeTariff` (`UNIQUE (roomTypeId, berlakuSejak)`, initial rows back-dated `2000-01-01` WIB, selected by check-in date) is the single source of truth; `RatePlan` kept untouched.
+6. **Early Check-In Is NOT Charged (`R4`, `R6`):** `earlyCheckInFeePerHour` setting defaults to `0` (`OFF`); dawn arrivals (`04:00–07:15` WIB) pay the base nightly rate.
+7. **`"Buku Tamu No."` (`R5`, Partner Ruling Q1):**
+   - Stored on `Reservation` (`nomorBukuTamu TEXT`, `bukuTamuPeriode TEXT`, one number per stay — not per Guest and not per room; nullable for old rows showing `"-"`).
+   - Auto-assigned at check-in from a **generic** row-locked `SequenceCounter` table (`counterKey`, `periodKey`, `lastValue`) so non-staying visitors can share the sequence later without schema rework (non-staying visitors NOT built yet).
+   - Displays a **plain running number** (`"1"`, `"2"`, `"3"`) by default. Prefix (`""`), zero-padding (`0`), reset period (`'YEARLY'` default, or `'MONTHLY'` / `'NEVER'`), and **starting number** (`1` default, so numbering continues seamlessly from the last number in the physical/Excel book) are configurable settings.
+   - Manual override allowed at check-in/edit to match the physical book: enforced by partial unique index `ON "Reservation"("bukuTamuPeriode", "nomorBukuTamu") WHERE "nomorBukuTamu" IS NOT NULL`, server-side duplicate check, monotonic counter advance (never reuse a number), and `AuditLog` entry on override.
+8. **Payment at Check-In + Late Check-Out Supplementary Receipt (`R5`, `R6`):**
+   - `Folio` stays `OPEN` until check-out. Initial stay payment is recorded at check-in and issues primary invoice `Invoice.jenis = 'UTAMA'`.
+   - At check-out, if late check-out applies (after `jamCheckOut` + `lateCheckOutGraceMinutes`), the computed `10%` fee (or full night if after `lateCheckOutFullNightAfterHour`) is shown and staff chooses:
+     - **CHARGE:** Creates `FolioCharge` + `Payment #2` (counted on its payment date) + a separate supplementary receipt (`Invoice.jenis = 'TAMBAHAN'`), governed by partial unique index `ON "Invoice"("reservationId", "jenis") WHERE "status" = 'ISSUED'` (no void+replace needed on the check-in receipt).
+     - **WAIVE:** Records waiver with required reason + `AuditLog` (and `WaivedCharge` / waiver metadata on `Reservation`), visible **only** inside the `"Kunci Keuangan"`-locked financial section.
+9. **Access Control (`R8`) & P0 Hotfix (`M0`):**
+   - **`M0` (before `M2`, zero DB schema changes):** Remove demo quick-fill buttons on `/login`, force password change on first login for seeded default accounts, remove hardcoded `JWT_SECRET` fallback (fail closed if unset), and verify `User.aktif` from DB on every authenticated request.
+   - **`M2A` (`R8`):** Single combined operational role (`can(user, permission)` maps all existing `User.role` values to it; new accounts default to it) + **`"Kunci Keuangan"`** stored in a dedicated singleton table (`FinancialSecurityConfig`) with server-validated 15-minute unlock sessions (`FinancialUnlockSession`), never a client-only cookie flag, with rate-limiting, temporary lockout, and `AuditLog` entries (`UNLOCK`, `FAIL`, `EXPIRE`).
 
 ---
 
-## 2. Superseded Items (Original Brief, Brief v2, and Earlier Commits)
+## 2. Superseded Items (With Date & Reason)
 
-| Date | Superseded Item | Replaced By (Brief v3) | Reason |
+| Date | Superseded Item | Replaced By | Reason |
 | :--- | :--- | :--- | :--- |
-| 2026-11-29 | **Brief v1/v2 `R2` Room Mapping** (`01–10` Ekonomi, `11/12A/12/14–17` Standar, `18–21` VIP; in `src/lib/room-reconciliation.ts` commit `a7498a2`). | **Corrected 21-room mapping:** `VIP` = `01–10`; `Standar` = `18–21`; `Ekonomi` = `11, 12A, 12, 14, 15, 16, 17` (no room `13`). Still DRY RUN ONLY until owner confirms. | Cross-checked paper receipt against 4 client Excel rows: room `6` paid `Rp 180.000` (VIP); rooms `11` & `12A` paid `Rp 80.000` (Ekonomi); `"15.17"` paid `Rp 160.000` (2 × Ekonomi). |
-| 2026-11-29 | **Brief v1/v2 `R4` Early Check-In Fee** (`Rp 10.000`/started hour before `13:00` WIB; `Property.earlyCheckInFeePerHour DEFAULT 10000` in `migration.sql` commit `a7498a2`; expected `Ekonomi, 2 guests, in 11:30 = 100.000`). | `earlyCheckInFeePerHour` setting defaults to **`0` (OFF)** (`DEFAULT 0` + data script `(c)`); dawn arrivals (`04:00–07:15` WIB) pay base rate; expected `Ekonomi, 2 guests, in 11:30 = 80.000`. | Client confirmed early check-in is not charged. |
-| 2026-11-29 | **Brief v2 `M2A` Access Model** (`STAF` vs. `PEMILIK` two-role split + step-up using `PEMILIK`'s own account password; in `DECISIONS.md` commit `cf0d8e9`). | **Single combined operational role** (all `User.role` values mapped in one central `can(user, permission)`; new users default to it) + separate salted-hash **`"Kunci Keuangan"`** secret (no default; set via admin script; 15-min server-side unlock; rate-limited with lockout; logged in `AuditLog`). | Matches actual hotel operation where one person handles both front desk and finance, while financial totals/reports/settings require a separate owner-controlled key. |
-| 2026-11-29 | **Brief v2 Payment & Invoice Timing** (default payment recorded at **check-out** and invoice issued at check-out). | Default payment recorded at **CHECK-IN** and `"BUKTI PEMBAYARAN"` issued at check-in (UNCONFIRMED); any subsequent late check-out surcharge becomes an additional `FolioCharge` + additional `Payment` (see Section 4.1 for design tensions). | Client's Excel book records payment dates on the check-in date. |
-| 2026-11-29 | **Phase 1 App Profit & KPIs** (`labaOperasional` accrual profit, USALI departmental statement, `ADR`, `RevPAR`, and full-PMS Tape Chart / `RateCalendar` / OTA commission screens). | Cash-basis `labaKas = uangMasuk - pengeluaran` on payment/expense date + locked Monthly Cash Report; out-of-scope PMS views and accrual KPIs are **hidden** (DB columns and code kept intact). | Client needs a focused cash-book replacement (guest register, stay pricing/receipt, expenses, daily cash, monthly report), not a full accrual PMS. |
-| 2026-11-29 | **Brief v1 `R7` Duplicate `Reservation` Columns** (`jumlahTamu`, `checkInAt`, `checkOutAt`, `metodePembayaran`, `penyesuaianManual`, `catatanPenyesuaian`, `rateSnapshotJson`). | Zero redundant columns on `Reservation`: use `jumlahDewasa + jumlahAnak`, existing `TIMESTAMP(3)` columns, `Payment.metode`, voidable `FolioCharge` (`PENYESUAIAN` + reason), and `Invoice.snapshotJson`. | Avoids duplicate sources of truth. |
-| 2026-11-29 | **Brief v1 `R5` Invoice Schema & Receipt Fields** (plain `UNIQUE` on `reservationId`/`folioId`, unvoidable `Invoice`, missing `"Buku Tamu No."`). | `Invoice` with `ISSUED\|VOID`, void metadata, partial unique indexes `WHERE status = 'ISSUED'`, locked `InvoiceCounter` row, and proposed additive `"Buku Tamu No."` field (`R5`). | Supports void/re-issue without reusing numbers and matches the physical paper receipt fields. |
+| 2026-11-29 | **Brief v1/v2 `R2` Room Mapping** (`01–10` Ekonomi, `11/12A/12/14–17` Standar, `18–21` VIP). | **Corrected 21-room mapping:** `VIP` `01–10`; `Standar` `18–21`; `Ekonomi` `11, 12A, 12, 14–17` (no `13`). DRY RUN ONLY. | Cross-checked paper receipt against 4 Excel rows (room `6` = `180.000`; `11` & `12A` = `80.000`; `"15.17"` = `160.000`). |
+| 2026-11-29 | **Brief v1/v2 `R4` Early Check-In Fee** (`Rp 10.000`/started hour, `DEFAULT 10000`). | `earlyCheckInFeePerHour DEFAULT 0` (`OFF`) + data script `(c)`; dawn arrivals (`04:00–07:15` WIB) pay base rate (`Ekonomi, 2 guests, in 11:30 = 80.000`). | Client confirmed early check-in is not charged. |
+| 2026-11-29 | **Brief v2 `M2A` (`STAF`/`PEMILIK` + owner password step-up)** & storing `"Kunci Keuangan"` columns on `Property`. | Single operational role + separate `"Kunci Keuangan"` in singleton table `FinancialSecurityConfig` + server-side `FinancialUnlockSession` table. | One staff role handles front desk + finance; server-validated singleton/session tables keep security state separate from `Property` profile and never trust client flags. |
+| 2026-11-29 | **Earlier M2 `InvoiceCounter` (invoice-only) & void+replace for late check-out** (`partial UNIQUE (reservationId) WHERE status='ISSUED'`). | Generic `SequenceCounter` (`counterKey`, `periodKey`) shared by invoices & `nomorBukuTamu`; `Invoice.jenis` (`'UTAMA' \| 'TAMBAHAN'`) with partial unique index `ON "Invoice"("reservationId", "jenis") WHERE "status" = 'ISSUED'`. | Supports both invoice & guest-book sequences (and future non-staying visitors) and issues a clean supplementary receipt for post-check-in late check-out fees without voiding the check-in receipt. |
+| 2026-11-29 | **UTC Day Boundaries (`00:00Z–23:59Z`) in `daily-metrics.ts`**. | WIB (`Asia/Jakarta`) business-day boundaries respecting `Property.cutOffHariBisnis` (default `'00:00'` WIB) in `M5.1`. | `00:00Z–23:59Z` equals `07:00–06:59` WIB, misclassifying `04:00` and `05:00` WIB dawn payments onto the previous calendar day. |
+| 2026-11-29 | **Phase 1 Accrual Profit (`labaOperasional`), USALI, `ADR`, `RevPAR`, and full-PMS calendars/OTA screens.** | Cash-basis `labaKas` + locked Monthly Cash Report; out-of-scope PMS views hidden (columns/tables preserved). | Matches client's Excel cash-book workflow. |
+| 2026-11-29 | **Brief v1 Redundant `Reservation` Columns** (`jumlahTamu`, `checkInAt`, `checkOutAt`, `metodePembayaran`, `penyesuaianManual`, `catatanPenyesuaian`, `rateSnapshotJson`). | Only additive `nomorBukuTamu`, `bukuTamuPeriode`, and late-checkout waiver audit fields on `Reservation`; guest count, timestamps, payments, `PENYESUAIAN` charges, and `snapshotJson` reuse existing structures. | Avoids duplicate sources of truth. |
 
 ---
 
 ## 3. Out-of-Scope PMS Surfaces to HIDE (Never Delete)
 
-Per `CONTEXT` and `HARD RULES`, all underlying database tables, columns, and code remain intact, while the following UI surfaces/widgets are hidden:
-
-1. **Reservation Calendar / 7-Day Tape Chart** (`viewMode = 'tape'` toggle and grid in `src/app/(dashboard)/reservasi/page.tsx`).
-2. **Seasonal Rate Calendar & Channel Rate-Plan UI** (`RateCalendar` seasonal override section and `OTA`/`KORPORAT`/`LONG_STAY` rate-plan forms in `src/app/(dashboard)/tarif/page.tsx`, replaced by room-type tariff history while keeping `RatePlan`/`RateCalendar` tables untouched).
-3. **OTA Channel Commission & Deposit/Extra-Bed Clutter** (`komisiOtaPct`/`namaOta` inputs, `Extra Bed` / `Early Check-In` fee toggles in `src/app/(dashboard)/reservasi/page.tsx`; `DEPOSIT` / `KARTU_*` / `DIBAYAR_OTA` options in new payment forms in `src/app/(dashboard)/folio/page.tsx`, keeping `TUNAI`, `TRANSFER`, `REDDOORZ`).
-4. **Accrual / Operating Profit (`labaOperasional`), USALI-Lite Statement, `ADR`, and `RevPAR`** (hidden from `src/app/(dashboard)/laporan/page.tsx`, `src/app/(dashboard)/tutup-hari/page.tsx`, and default landing dashboard; existing `DailyClose` columns preserved).
-5. **Multi-Role Demo Quick-Fill & Role Split Selector** (hardcoded `admin123` demo buttons on `src/app/login/page.tsx` and 4-role selector when creating accounts in `src/app/(dashboard)/users/page.tsx`).
+1. **Reservation Calendar / 7-Day Tape Chart** (`viewMode = 'tape'` in `src/app/(dashboard)/reservasi/page.tsx`).
+2. **Seasonal Rate Calendar (`RateCalendar`) & Multi-Channel RatePlan UI** in `src/app/(dashboard)/tarif/page.tsx`.
+3. **OTA Commission (`komisiOtaPct`, `namaOta`), Extra-Bed, Early Check-In Toggle (when `0`), and `DEPOSIT` / `KARTU_*` / `DIBAYAR_OTA` Payment Options** in new forms (`reservasi/page.tsx`, `folio/page.tsx`).
+4. **Accrual Profit (`labaOperasional`), USALI-Lite Statement, `ADR`, and `RevPAR`** across `laporan/page.tsx`, `tutup-hari/page.tsx`, and default landing views.
+5. **Demo Quick-Fill Login Buttons (`M0`) & Multi-Role Account Creation Selector (`M2A`)** in `login/page.tsx` and `users/page.tsx`.
 
 ---
 
 ## 4. Decisions Still UNCONFIRMED by the Client (Settings / Gated)
 
-1. **Payment & Invoice at Check-In + Late Check-Out Surcharge (`R6`):**
-   - *Default:* Payment recorded at check-in; `"BUKTI PEMBAYARAN"` issued at check-in.
-   - *Design tensions when late check-out occurs afterwards:* (a) conflicts with Confirmed #2 ("one payment per stay") because a second payment row is needed for the `10%` late check-out fee; (b) the already-issued `"BUKTI PEMBAYARAN"` has a frozen `snapshotJson` from check-in (planned `12:00` check-out and base total), so reflecting the late check-out fee on an official receipt requires either `VOID`-ing the check-in invoice and issuing a replacement (`replacesInvoiceId`) covering the full stay + surcharge, or leaving the original check-in receipt as-is without the surcharge; (c) `Folio.status` cannot be locked `CLOSED` at check-in if post-check-in surcharges/payments must still post at check-out.
-2. **21-Room Mapping (`R2`):** `VIP` `01–10`, `Standar` `18–21`, `Ekonomi` `11, 12A, 12, 14–17` (no `13`). Held as read-only DRY RUN until owner confirms.
-3. **`"Buku Tamu No."` Numbering (`R5`):** Paper receipt prints `"Buku Tamu No."`, which does not exist in `Guest` or `Reservation` today. Proposed as an additive sequential/text field once numbering rule (per check-in vs. per guest profile, annual reset vs. continuous, or manual entry from physical book) is confirmed.
-4. **Hotel Name Spelling & Phone Area Code (`R6`):** Receipt prints `"DIN.AR"` and area code `0351` (Madiun); tariff sheet says `"dinar"` and `0651`. Kept editable in `Property` (proposed defaults: `"Hotel Din.Ar"` / `0351`).
-5. **Business-Day Cut-Off Hour (`R6`):** Editable `Property.cutOffHariBisnis` (Brief v3 default `00:00`, existing schema default `06:00`).
-6. **Over-2-Guest Rate Mode (`R4`):** `over2RateMode = 'REPLACEMENT'` (default) vs. `'SURCHARGE'`.
-7. **Children Count Toward Over-2 Rule (`R4`):** `childrenCountTowardOver2 = true` (default).
-8. **Max Guests per Room (`R4`, `R6`):** `maxGuestsPerRoom = null` (no default limit).
-9. **Late Check-Out Surcharge Mode (`R4`):** `lateCheckOutMode = 'FLAT_PCT'` (`10%` once, no grace; default) vs. `'HOURLY_PCT'` (`10%` per started hour).
-10. **Address Required for All Guests (`R1`):** `requireAddressForAllGuests = false` (default = required on new check-ins only).
-11. **Invoice Number Format & Signer Name (`R5`, `R6`):** `invoiceNumberPrefix = 'BP'` (`BP/YYYYMM/0001` default) and editable `namaPenandatangan`.
-12. **Write-Only Expense / Petty-Cash Entry Without `"Kunci Keuangan"` & Key-Gated Admin Actions (`R8`):** Kept in a single central access-control config object (`allowBlindExpenseWriteWithoutKey = true`; tariff/tax/settings edits, user management, reopen day, audit log, and key change require `"Kunci Keuangan"`).
-13. **RedDoorz Payout Flow (`R7`):** Unknown; money is recorded on the date received (`Payment.tanggal` with `metode = 'REDDOORZ'`) without custom payout lag logic.
-14. **Non-Staying Visitors Definition (`R7`):** Unknown; proposed as an additive visit-type/visitor log model in the plan, **not built** until confirmed.
+1. **21-Room Mapping (`R2`):** `VIP` `01–10`, `Standar` `18–21`, `Ekonomi` `11, 12A, 12, 14–17` (no `13`). Held as read-only DRY RUN until confirmed.
+2. **`"Buku Tamu No."` Physical Book Format (`R5`):** Default plain number (`"1"`, `"2"`), no prefix, no zero-padding, `'YEARLY'` reset, configurable starting number (`1`).
+3. **Payment at Check-In + Supplementary Receipt for Late Check-Out (`R6`):** Default payment + `UTAMA` invoice at check-in, `Folio` kept `OPEN` until check-out, `TAMBAHAN` supplementary receipt if late check-out is charged.
+4. **Late Check-Out Grace Minutes & Full-Night Cutoff (`R4`, `R6`):** `lateCheckOutGraceMinutes = 0` (default), `lateCheckOutFullNightAfterHour = null` (`OFF` by default), `lateCheckOutMode = 'FLAT_PCT'` (`10%` once vs. `'HOURLY_PCT'`).
+5. **Over-2-Guest Mode, Children Count & Max Guests (`R4`, `R6`):** `over2RateMode = 'REPLACEMENT'`, `childrenCountTowardOver2 = true`, `maxGuestsPerRoom = null`.
+6. **Hotel Name Spelling, Phone Area Code & Business-Day Cut-Off (`R6`):** Editable `Property.nama` (`"Hotel Din.Ar"`), `telepon` (area code `0351`), `cutOffHariBisnis` (`'00:00'` WIB default).
+7. **Invoice Number Format & Signer (`R5`, `R6`):** `invoiceNumberPrefix = 'BP'`, editable `namaPenandatangan`.
+8. **Address Required for All Guests (`R1`):** `requireAddressForAllGuests = false` (required on new check-ins by default).
+9. **Write-Only Expense Entry Without `"Kunci Keuangan"` & Key-Gated Admin Screens (`R8`):** Kept in one central access-control config object.
+10. **RedDoorz Payout Flow (`R7`):** Unknown; recorded on payment date received (`metode = 'REDDOORZ'`).
+11. **Non-Staying Visitors Definition (`R7`):** Unknown; shares generic `SequenceCounter` design when confirmed, **not built now**.
