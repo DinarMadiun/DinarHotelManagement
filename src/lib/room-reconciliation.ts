@@ -1,4 +1,4 @@
-// Read-only room inventory reconciliation logic for Hotel Din.Ar (R2)
+// Read-only room inventory reconciliation logic for Hotel Din.Ar (R2, Brief v3)
 // Never inserts, updates, or deletes rooms; candidate 21-room list remains UNCONFIRMED.
 
 export type DinarRoomTypeName = 'Ekonomi' | 'Standar' | 'VIP'
@@ -33,29 +33,30 @@ export interface RoomReconciliationReport {
   roomsWithReservations: ExistingRoomSnapshot[]
 }
 
-// Candidate 21 rooms from paper receipt (UNCONFIRMED — note: no room 13; 12A precedes 12 on sheet)
+// Brief v3 corrected mapping cross-checked against paper receipt & 4 Excel rows (UNCONFIRMED):
+// VIP: 01-10; Ekonomi: 11, 12A, 12, 14-17 (no room 13); Standar: 18-21
 export const DINAR_CANDIDATE_ROOMS: readonly CandidateRoomSpec[] = [
-  { nomor: '01', expectedType: 'Ekonomi' },
-  { nomor: '02', expectedType: 'Ekonomi' },
-  { nomor: '03', expectedType: 'Ekonomi' },
-  { nomor: '04', expectedType: 'Ekonomi' },
-  { nomor: '05', expectedType: 'Ekonomi' },
-  { nomor: '06', expectedType: 'Ekonomi' },
-  { nomor: '07', expectedType: 'Ekonomi' },
-  { nomor: '08', expectedType: 'Ekonomi' },
-  { nomor: '09', expectedType: 'Ekonomi' },
-  { nomor: '10', expectedType: 'Ekonomi' },
-  { nomor: '11', expectedType: 'Standar' },
-  { nomor: '12A', expectedType: 'Standar' },
-  { nomor: '12', expectedType: 'Standar' },
-  { nomor: '14', expectedType: 'Standar' },
-  { nomor: '15', expectedType: 'Standar' },
-  { nomor: '16', expectedType: 'Standar' },
-  { nomor: '17', expectedType: 'Standar' },
-  { nomor: '18', expectedType: 'VIP' },
-  { nomor: '19', expectedType: 'VIP' },
-  { nomor: '20', expectedType: 'VIP' },
-  { nomor: '21', expectedType: 'VIP' },
+  { nomor: '01', expectedType: 'VIP' },
+  { nomor: '02', expectedType: 'VIP' },
+  { nomor: '03', expectedType: 'VIP' },
+  { nomor: '04', expectedType: 'VIP' },
+  { nomor: '05', expectedType: 'VIP' },
+  { nomor: '06', expectedType: 'VIP' },
+  { nomor: '07', expectedType: 'VIP' },
+  { nomor: '08', expectedType: 'VIP' },
+  { nomor: '09', expectedType: 'VIP' },
+  { nomor: '10', expectedType: 'VIP' },
+  { nomor: '11', expectedType: 'Ekonomi' },
+  { nomor: '12A', expectedType: 'Ekonomi' },
+  { nomor: '12', expectedType: 'Ekonomi' },
+  { nomor: '14', expectedType: 'Ekonomi' },
+  { nomor: '15', expectedType: 'Ekonomi' },
+  { nomor: '16', expectedType: 'Ekonomi' },
+  { nomor: '17', expectedType: 'Ekonomi' },
+  { nomor: '18', expectedType: 'Standar' },
+  { nomor: '19', expectedType: 'Standar' },
+  { nomor: '20', expectedType: 'Standar' },
+  { nomor: '21', expectedType: 'Standar' },
 ] as const
 
 function normalizeTypeName(name: string): string {

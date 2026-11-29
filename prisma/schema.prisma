@@ -34,6 +34,9 @@ model User {
   createdRoomTypeTariffs RoomTypeTariff[]
   createdInvoices Invoice[]     @relation("InvoiceCreatedBy")
   voidedInvoices  Invoice[]     @relation("InvoiceVoidedBy")
+  waivedLateCheckOuts Reservation[] @relation("LateCheckOutWaivedBy")
+  updatedFinancialConfigs FinancialSecurityConfig[]
+  financialUnlockSessions FinancialUnlockSession[]
 }
 
 model AuditLog {
@@ -65,16 +68,22 @@ model Property {
   mataUang        String   @default("IDR")
   telepon         String?
   email           String?
-  rekeningTransfer           String?
-  namaPenandatangan          String?
-  over2RateMode              String   @default("REPLACEMENT") // REPLACEMENT, SURCHARGE
-  childrenCountTowardOver2   Boolean  @default(true)
-  maxGuestsPerRoom           Int?
-  earlyCheckInFeePerHour     Float    @default(10000)
-  lateCheckOutMode           String   @default("FLAT_PCT") // FLAT_PCT, HOURLY_PCT
-  lateCheckOutPct            Float    @default(10)
-  requireAddressForAllGuests Boolean  @default(false)
-  invoiceNumberPrefix        String   @default("BP")
+  rekeningTransfer               String?
+  namaPenandatangan              String?
+  over2RateMode                  String   @default("REPLACEMENT") // REPLACEMENT, SURCHARGE
+  childrenCountTowardOver2       Boolean  @default(true)
+  maxGuestsPerRoom               Int?
+  earlyCheckInFeePerHour         Float    @default(0) // Brief v3: OFF by default
+  lateCheckOutMode               String   @default("FLAT_PCT") // FLAT_PCT, HOURLY_PCT
+  lateCheckOutPct                Float    @default(10)
+  lateCheckOutGraceMinutes       Int      @default(0)
+  lateCheckOutFullNightAfterHour String?  // HH:mm or null (OFF)
+  requireAddressForAllGuests     Boolean  @default(false)
+  invoiceNumberPrefix            String   @default("BP")
+  bukuTamuPrefix                 String   @default("")
+  bukuTamuZeroPad                Int      @default(0)
+  bukuTamuResetPeriod            String   @default("YEARLY") // YEARLY, MONTHLY, NEVER
+  bukuTamuStartingNumber         Int      @default(1)
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 }
@@ -239,6 +248,17 @@ model Reservation {
   
   actualCheckIn   DateTime?
   actualCheckOut  DateTime?
+
+  // Buku Tamu No. (Q1: per stay, plain running number by default, partial unique per period in SQL)
+  nomorBukuTamu   String?
+  bukuTamuPeriode String?
+
+  // Late check-out waiver audit fields (Addition 2: listed only in locked financial section)
+  lateCheckOutWaivedFee    Float?
+  lateCheckOutWaivedReason String?
+  lateCheckOutWaivedAt     DateTime?
+  lateCheckOutWaivedById   String?
+  lateCheckOutWaivedBy     User?     @relation("LateCheckOutWaivedBy", fields: [lateCheckOutWaivedById], references: [id])
   
   createdById     String?
   createdBy       User?     @relation(fields: [createdById], references: [id])
@@ -268,19 +288,23 @@ model Folio {
   invoices Invoice[]
 }
 
-model InvoiceCounter {
-  periodeUrutan String   @id // YYYYMM in Asia/Jakarta (WIB)
-  lastNomorUrut Int      @default(0)
-  updatedAt     DateTime @updatedAt
+model SequenceCounter {
+  counterKey String   // INVOICE, BUKU_TAMU (shared with future non-staying visitors)
+  periodKey  String   // YYYYMM, YYYY, or ALL
+  lastValue  Int      @default(0)
+  updatedAt  DateTime @updatedAt
+
+  @@id([counterKey, periodKey])
 }
 
-// Partial unique indexes on (reservationId) WHERE status = 'ISSUED' and
-// (folioId) WHERE status = 'ISSUED' are enforced in SQL migration.
+// Partial unique indexes on (reservationId, jenis) WHERE status = 'ISSUED' and
+// (folioId, jenis) WHERE status = 'ISSUED' are enforced in SQL migration.
 model Invoice {
   id                String    @id @default(uuid())
   nomorInvoice      String    @unique
   periodeUrutan     String
   nomorUrut         Int
+  jenis             String    @default("UTAMA") // UTAMA, TAMBAHAN
   status            String    @default("ISSUED") // ISSUED, VOID
   tanggalTerbit     DateTime  @default(now())
   reservationId     String
@@ -303,6 +327,30 @@ model Invoice {
   @@unique([periodeUrutan, nomorUrut])
   @@index([reservationId])
   @@index([folioId])
+}
+
+// Singleton "Kunci Keuangan" & server-validated 15-minute unlock sessions (R8)
+model FinancialSecurityConfig {
+  id             String    @id @default("singleton")
+  keyHash        String?
+  failedAttempts Int       @default(0)
+  lockedUntil    DateTime?
+  updatedById    String?
+  updatedBy      User?     @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+  updatedAt      DateTime  @updatedAt
+}
+
+model FinancialUnlockSession {
+  id                   String    @id @default(uuid())
+  tokenHash            String    @unique
+  userId               String
+  user                 User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  unlockedAt           DateTime  @default(now())
+  expiresAt            DateTime
+  revokedAt            DateTime?
+  expiredAuditLoggedAt DateTime?
+
+  @@index([userId, expiresAt(sort: Desc)])
 }
 
 model FolioCharge {

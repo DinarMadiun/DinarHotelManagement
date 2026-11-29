@@ -4,18 +4,29 @@ import {
   buildRoomReconciliationReport,
 } from '../room-reconciliation'
 
-describe('buildRoomReconciliationReport (dry-run only)', () => {
-  it('defines the 21 candidate Hotel Din.Ar rooms with no room 13', () => {
+describe('buildRoomReconciliationReport (Brief v3 corrected 21-room mapping, dry-run only)', () => {
+  it('maps VIP 01-10, Standar 18-21, and Ekonomi 11, 12A, 12, 14-17 with no room 13', () => {
     expect(DINAR_CANDIDATE_ROOMS).toHaveLength(21)
     expect(DINAR_CANDIDATE_ROOMS.some((r) => r.nomor === '13')).toBe(false)
-    expect(DINAR_CANDIDATE_ROOMS.some((r) => r.nomor === '12A')).toBe(true)
+
+    const byNomor = new Map(DINAR_CANDIDATE_ROOMS.map((r) => [r.nomor, r.expectedType]))
+    expect(byNomor.get('01')).toBe('VIP')
+    expect(byNomor.get('06')).toBe('VIP')
+    expect(byNomor.get('10')).toBe('VIP')
+    expect(byNomor.get('11')).toBe('Ekonomi')
+    expect(byNomor.get('12A')).toBe('Ekonomi')
+    expect(byNomor.get('12')).toBe('Ekonomi')
+    expect(byNomor.get('15')).toBe('Ekonomi')
+    expect(byNomor.get('17')).toBe('Ekonomi')
+    expect(byNomor.get('18')).toBe('Standar')
+    expect(byNomor.get('21')).toBe('Standar')
   })
 
   it('classifies matches, type mismatches, missing, extras, and rooms with reservations', () => {
     const report = buildRoomReconciliationReport([
       {
-        nomor: '01',
-        roomTypeName: 'Ekonomi',
+        nomor: '06',
+        roomTypeName: 'VIP',
         status: 'TERSEDIA',
         aktif: true,
         totalReservations: 2,
@@ -23,7 +34,7 @@ describe('buildRoomReconciliationReport (dry-run only)', () => {
       },
       {
         nomor: '12A',
-        roomTypeName: 'Deluxe', // mismatched type vs Standar
+        roomTypeName: 'Standar', // differs from Brief v3 Ekonomi
         status: 'TERISI',
         aktif: true,
         totalReservations: 1,
@@ -39,18 +50,18 @@ describe('buildRoomReconciliationReport (dry-run only)', () => {
       },
     ])
 
-    expect(report.matches.map((m) => m.nomor)).toEqual(['01'])
+    expect(report.matches.map((m) => m.nomor)).toEqual(['06'])
     expect(report.typeMismatches).toEqual([
       {
         nomor: '12A',
-        expectedType: 'Standar',
-        actualType: 'Deluxe',
+        expectedType: 'Ekonomi',
+        actualType: 'Standar',
         totalReservations: 1,
         activeReservations: 1,
       },
     ])
     expect(report.missing).toHaveLength(19)
     expect(report.extras.map((e) => e.nomor)).toEqual(['101'])
-    expect(report.roomsWithReservations.map((r) => r.nomor)).toEqual(['01', '12A', '101'])
+    expect(report.roomsWithReservations.map((r) => r.nomor)).toEqual(['06', '12A', '101'])
   })
 })

@@ -1,21 +1,27 @@
--- Hotel Din.Ar — Milestone M2 Additive Schema Migration (PostgreSQL)
--- Status: NOT RUN against live database. Apply only after backup verification and partner approval.
--- All timestamp columns are TIMESTAMP(3) storing UTC instants (evaluated in Asia/Jakarta WIB in application logic).
+-- Hotel Din.Ar — Milestone M2 Additive Schema Migration (PostgreSQL, Brief v3 + Q1 & Additions)
+-- Status: NOT RUN against live database. Test on a restored backup copy first and apply only after approval.
+-- All TIMESTAMP(3) columns store UTC instants (evaluated in Asia/Jakarta WIB in application logic).
 
 BEGIN;
 
--- 1. Additive settings & open-rule columns on Property (R4, R6)
+-- 1. Additive settings & open-rule columns on Property (R4, R5, R6)
 ALTER TABLE "Property"
   ADD COLUMN IF NOT EXISTS "rekeningTransfer" TEXT,
   ADD COLUMN IF NOT EXISTS "namaPenandatangan" TEXT,
   ADD COLUMN IF NOT EXISTS "over2RateMode" TEXT NOT NULL DEFAULT 'REPLACEMENT',
   ADD COLUMN IF NOT EXISTS "childrenCountTowardOver2" BOOLEAN NOT NULL DEFAULT true,
   ADD COLUMN IF NOT EXISTS "maxGuestsPerRoom" INTEGER,
-  ADD COLUMN IF NOT EXISTS "earlyCheckInFeePerHour" DOUBLE PRECISION NOT NULL DEFAULT 10000,
+  ADD COLUMN IF NOT EXISTS "earlyCheckInFeePerHour" DOUBLE PRECISION NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS "lateCheckOutMode" TEXT NOT NULL DEFAULT 'FLAT_PCT',
   ADD COLUMN IF NOT EXISTS "lateCheckOutPct" DOUBLE PRECISION NOT NULL DEFAULT 10,
+  ADD COLUMN IF NOT EXISTS "lateCheckOutGraceMinutes" INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "lateCheckOutFullNightAfterHour" TEXT,
   ADD COLUMN IF NOT EXISTS "requireAddressForAllGuests" BOOLEAN NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS "invoiceNumberPrefix" TEXT NOT NULL DEFAULT 'BP';
+  ADD COLUMN IF NOT EXISTS "invoiceNumberPrefix" TEXT NOT NULL DEFAULT 'BP',
+  ADD COLUMN IF NOT EXISTS "bukuTamuPrefix" TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS "bukuTamuZeroPad" INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "bukuTamuResetPeriod" TEXT NOT NULL DEFAULT 'YEARLY',
+  ADD COLUMN IF NOT EXISTS "bukuTamuStartingNumber" INTEGER NOT NULL DEFAULT 1;
 
 ALTER TABLE "Property"
   ADD CONSTRAINT "Property_over2RateMode_check"
@@ -27,9 +33,41 @@ ALTER TABLE "Property"
   ADD CONSTRAINT "Property_lateCheckOutMode_check"
     CHECK ("lateCheckOutMode" IN ('FLAT_PCT', 'HOURLY_PCT')),
   ADD CONSTRAINT "Property_lateCheckOutPct_check"
-    CHECK ("lateCheckOutPct" >= 0);
+    CHECK ("lateCheckOutPct" >= 0),
+  ADD CONSTRAINT "Property_lateCheckOutGraceMinutes_check"
+    CHECK ("lateCheckOutGraceMinutes" >= 0),
+  ADD CONSTRAINT "Property_bukuTamuZeroPad_check"
+    CHECK ("bukuTamuZeroPad" >= 0 AND "bukuTamuZeroPad" <= 12),
+  ADD CONSTRAINT "Property_bukuTamuResetPeriod_check"
+    CHECK ("bukuTamuResetPeriod" IN ('YEARLY', 'MONTHLY', 'NEVER')),
+  ADD CONSTRAINT "Property_bukuTamuStartingNumber_check"
+    CHECK ("bukuTamuStartingNumber" >= 1);
 
--- 2. Room-type level tariff table (single source of truth for stay pricing, R3)
+-- 2. Minimal additive columns on Reservation: Buku Tamu No. (Q1) & Late Check-Out Waiver (Addition 2)
+ALTER TABLE "Reservation"
+  ADD COLUMN IF NOT EXISTS "nomorBukuTamu" TEXT,
+  ADD COLUMN IF NOT EXISTS "bukuTamuPeriode" TEXT,
+  ADD COLUMN IF NOT EXISTS "lateCheckOutWaivedFee" DOUBLE PRECISION,
+  ADD COLUMN IF NOT EXISTS "lateCheckOutWaivedReason" TEXT,
+  ADD COLUMN IF NOT EXISTS "lateCheckOutWaivedAt" TIMESTAMP(3),
+  ADD COLUMN IF NOT EXISTS "lateCheckOutWaivedById" TEXT;
+
+ALTER TABLE "Reservation"
+  ADD CONSTRAINT "Reservation_lateCheckOutWaived_check" CHECK (
+    ("lateCheckOutWaivedFee" IS NULL AND "lateCheckOutWaivedReason" IS NULL AND "lateCheckOutWaivedAt" IS NULL AND "lateCheckOutWaivedById" IS NULL)
+    OR
+    ("lateCheckOutWaivedFee" IS NOT NULL AND "lateCheckOutWaivedFee" >= 0 AND "lateCheckOutWaivedReason" IS NOT NULL AND length(btrim("lateCheckOutWaivedReason")) > 0 AND "lateCheckOutWaivedAt" IS NOT NULL AND "lateCheckOutWaivedById" IS NOT NULL)
+  ),
+  ADD CONSTRAINT "Reservation_lateCheckOutWaivedById_fkey"
+    FOREIGN KEY ("lateCheckOutWaivedById") REFERENCES "User"("id")
+    ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- Partial UNIQUE per period where nomorBukuTamu is not null (supports manual override & yearly/monthly reset)
+CREATE UNIQUE INDEX IF NOT EXISTS "Reservation_bukuTamuPeriode_nomorBukuTamu_key"
+  ON "Reservation"(COALESCE("bukuTamuPeriode", 'ALL'), "nomorBukuTamu")
+  WHERE "nomorBukuTamu" IS NOT NULL;
+
+-- 3. Room-type level tariff table (single source of truth for stay pricing, R3)
 CREATE TABLE IF NOT EXISTS "RoomTypeTariff" (
   "id" TEXT NOT NULL,
   "roomTypeId" TEXT NOT NULL,
@@ -55,21 +93,23 @@ CREATE TABLE IF NOT EXISTS "RoomTypeTariff" (
 CREATE INDEX IF NOT EXISTS "RoomTypeTariff_roomTypeId_berlakuSejak_idx"
   ON "RoomTypeTariff"("roomTypeId", "berlakuSejak" DESC);
 
--- 3. Row-locked sequential counter table for gap-free transactional invoice numbering (R5)
-CREATE TABLE IF NOT EXISTS "InvoiceCounter" (
-  "periodeUrutan" TEXT NOT NULL,
-  "lastNomorUrut" INTEGER NOT NULL DEFAULT 0,
+-- 4. Generic row-locked sequential counter table (shared by INVOICE, BUKU_TAMU, and future non-staying visitors)
+CREATE TABLE IF NOT EXISTS "SequenceCounter" (
+  "counterKey" TEXT NOT NULL,
+  "periodKey" TEXT NOT NULL,
+  "lastValue" INTEGER NOT NULL DEFAULT 0,
   "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT "InvoiceCounter_pkey" PRIMARY KEY ("periodeUrutan"),
-  CONSTRAINT "InvoiceCounter_lastNomorUrut_check" CHECK ("lastNomorUrut" >= 0)
+  CONSTRAINT "SequenceCounter_pkey" PRIMARY KEY ("counterKey", "periodKey"),
+  CONSTRAINT "SequenceCounter_lastValue_check" CHECK ("lastValue" >= 0)
 );
 
--- 4. Immutable Invoice table with ISSUED/VOID lifecycle & partial unique indexes (R3, R5)
+-- 5. Immutable Invoice table with jenis ('UTAMA' | 'TAMBAHAN') & ISSUED/VOID lifecycle (R3, R5, R6)
 CREATE TABLE IF NOT EXISTS "Invoice" (
   "id" TEXT NOT NULL,
   "nomorInvoice" TEXT NOT NULL,
   "periodeUrutan" TEXT NOT NULL,
   "nomorUrut" INTEGER NOT NULL,
+  "jenis" TEXT NOT NULL DEFAULT 'UTAMA',
   "status" TEXT NOT NULL DEFAULT 'ISSUED',
   "tanggalTerbit" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "reservationId" TEXT NOT NULL,
@@ -86,6 +126,7 @@ CREATE TABLE IF NOT EXISTS "Invoice" (
   CONSTRAINT "Invoice_nomorInvoice_key" UNIQUE ("nomorInvoice"),
   CONSTRAINT "Invoice_periodeUrutan_nomorUrut_key" UNIQUE ("periodeUrutan", "nomorUrut"),
   CONSTRAINT "Invoice_replacesInvoiceId_key" UNIQUE ("replacesInvoiceId"),
+  CONSTRAINT "Invoice_jenis_check" CHECK ("jenis" IN ('UTAMA', 'TAMBAHAN')),
   CONSTRAINT "Invoice_status_check" CHECK ("status" IN ('ISSUED', 'VOID')),
   CONSTRAINT "Invoice_void_fields_check" CHECK (
     ("status" = 'ISSUED' AND "voidReason" IS NULL AND "voidedAt" IS NULL AND "voidedById" IS NULL)
@@ -109,13 +150,14 @@ CREATE TABLE IF NOT EXISTS "Invoice" (
     ON DELETE RESTRICT ON UPDATE CASCADE
 );
 
--- At most one ISSUED invoice per reservation and per folio; VOID rows are preserved permanently.
-CREATE UNIQUE INDEX IF NOT EXISTS "Invoice_reservationId_issued_key"
-  ON "Invoice"("reservationId")
+-- At most one ISSUED invoice per (reservationId, jenis) and per (folioId, jenis):
+-- UTAMA = check-in stay receipt; TAMBAHAN = post-check-in supplementary receipt (e.g. late check-out).
+CREATE UNIQUE INDEX IF NOT EXISTS "Invoice_reservationId_jenis_issued_key"
+  ON "Invoice"("reservationId", "jenis")
   WHERE "status" = 'ISSUED';
 
-CREATE UNIQUE INDEX IF NOT EXISTS "Invoice_folioId_issued_key"
-  ON "Invoice"("folioId")
+CREATE UNIQUE INDEX IF NOT EXISTS "Invoice_folioId_jenis_issued_key"
+  ON "Invoice"("folioId", "jenis")
   WHERE "status" = 'ISSUED';
 
 CREATE INDEX IF NOT EXISTS "Invoice_reservationId_idx"
@@ -123,5 +165,39 @@ CREATE INDEX IF NOT EXISTS "Invoice_reservationId_idx"
 
 CREATE INDEX IF NOT EXISTS "Invoice_folioId_idx"
   ON "Invoice"("folioId");
+
+-- 6. Singleton "Kunci Keuangan" configuration & server-validated 15-min unlock sessions (R8)
+CREATE TABLE IF NOT EXISTS "FinancialSecurityConfig" (
+  "id" TEXT NOT NULL DEFAULT 'singleton',
+  "keyHash" TEXT,
+  "failedAttempts" INTEGER NOT NULL DEFAULT 0,
+  "lockedUntil" TIMESTAMP(3),
+  "updatedById" TEXT,
+  "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "FinancialSecurityConfig_pkey" PRIMARY KEY ("id"),
+  CONSTRAINT "FinancialSecurityConfig_singleton_check" CHECK ("id" = 'singleton'),
+  CONSTRAINT "FinancialSecurityConfig_failedAttempts_check" CHECK ("failedAttempts" >= 0),
+  CONSTRAINT "FinancialSecurityConfig_updatedById_fkey"
+    FOREIGN KEY ("updatedById") REFERENCES "User"("id")
+    ON DELETE SET NULL ON UPDATE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS "FinancialUnlockSession" (
+  "id" TEXT NOT NULL,
+  "tokenHash" TEXT NOT NULL,
+  "userId" TEXT NOT NULL,
+  "unlockedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "expiresAt" TIMESTAMP(3) NOT NULL,
+  "revokedAt" TIMESTAMP(3),
+  "expiredAuditLoggedAt" TIMESTAMP(3),
+  CONSTRAINT "FinancialUnlockSession_pkey" PRIMARY KEY ("id"),
+  CONSTRAINT "FinancialUnlockSession_tokenHash_key" UNIQUE ("tokenHash"),
+  CONSTRAINT "FinancialUnlockSession_userId_fkey"
+    FOREIGN KEY ("userId") REFERENCES "User"("id")
+    ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS "FinancialUnlockSession_userId_expiresAt_idx"
+  ON "FinancialUnlockSession"("userId", "expiresAt" DESC);
 
 COMMIT;
