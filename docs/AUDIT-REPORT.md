@@ -1,24 +1,24 @@
-# Hotel Din.Ar - Read-Only Audit Report
+# Hotel Din.Ar — Stage 2 Audit Update
 
-Audit date: 2026-12-01
-Scope: Brief v3 and Consolidated Work Order against the current `hotel-app` branch.
-Mode: read-only. No application, schema, SQL, script, or configuration changes were made. Only the two requested audit documents were created/edited. No database was accessed.
+Audit date: 2026-12-02
+Scope: Brief v3 and Consolidated Work Order against the current `hotel-app` branch, with the accepted Stage 2 corrections.
+Mode: documentation and static-checker pass. No application code, schema, migration, or database-connecting script was changed or run. The new schema checker reads files only; no database was accessed.
 
 ## Executive summary
 
 - M0/M1 work and much of the M2 file work are present. M2 remains unverified against a scratch database; M2B remains gated on owner room-mapping confirmation.
 - M2A through M7 have not been accepted. The schema contains financial-key and login-throttle scaffolding, but the access-control, unlock, login-throttling, pricing, cash, export, and import behavior is not wired end-to-end.
 - There are current conflicts with scope and checklist requirements: legacy role checks are spread across the UI/API, financial data is returned without a server-side financial unlock, out-of-scope features remain visible, current day-close math uses UTC day bounds, and the CSV outputs lack formula neutralization.
-- The full test suite and build pass. Lint fails on 13 existing errors and has 2 warnings. The worktree was clean before the two audit documents were created; these lint findings are therefore baseline findings, not regressions from this audit.
+- The full test suite and prior accepted build pass. Lint still fails on 13 existing UI errors and has 2 warnings; the new checker and fixture test introduce no lint findings.
 - No P0 finding was identified from the static review. P1 findings below are release blockers; do not use this build with live guest or financial data until the required milestones and gates pass.
 
 The row-by-row evidence and statuses are in [REQUIREMENTS-CHECK.md](./REQUIREMENTS-CHECK.md).
 
 ## 1. Audit method and boundaries
 
-Reviewed all-branch Git history and current tracked-file status; `docs/DECISIONS.md`, `docs/RUNBOOK-M2-TEST.md`, the M0-M7 plan, `prisma/schema.prisma`, migration/rollback and data SQL, scripts, `src/`, tests under `src/lib/__tests__/`, `package.json`, `vercel.json`, `.gitignore`, README, and the root checklist template. The repo has 24 API route modules, 10 dashboard pages, and no `"use server"` actions. No standalone static schema-to-SQL cross-check script was found.
+Reviewed all-branch Git history and current tracked-file status; `docs/DECISIONS.md`, `docs/RUNBOOK-M2-TEST.md`, the M0-M7 plan, `prisma/schema.prisma`, migration/rollback and data SQL, scripts, `src/`, tests under `src/lib/__tests__/`, `package.json`, `vercel.json`, `.gitignore`, README, and the root checklist template. The repo has 24 API route modules, 10 dashboard pages, and no `"use server"` actions. Stage 2 adds a source-only static schema-to-SQL checker and a tiny-fixture unit test.
 
-Read-only commands run:
+Commands run (no DB connection):
 
 - `pnpm run lint`
 - `pnpm run test`
@@ -26,18 +26,22 @@ Read-only commands run:
 - `pnpm exec prisma generate`
 - `pnpm run build`
 - Git history/status and static `rg`/file inventories
+- `pnpm exec tsx scripts/check-m2-static.ts`
+- `pnpm exec vitest run scripts/__tests__/check-m2-static.test.ts`
 
-No Prisma migration/diff, DB script, SQL verification script, DB-backed test, or runtime app was run. `verify-m2.sql` was not run because it connects to a database. The successful build was run with `DATABASE_URL` and `DIRECT_URL` set to empty strings; no `next dev` process was found before the build. Local environment-file contents were not inspected.
+No Prisma migration/diff, DB script, SQL verification script, DB-backed test, or runtime app was run. `verify-m2.sql` was not run because it connects to a database. The successful build cited below was from the accepted Stage 1 audit; no deployment state was inferred. Local environment-file contents were not inspected.
 
 ## 2. Validation output
 
 | Command | Result |
 | --- | --- |
 | `pnpm run lint` | **Failed:** `13 errors, 2 warnings` (`15 problems` total). Errors are `react-hooks/set-state-in-effect`; warnings are missing hook dependencies. |
-| `pnpm run test` | **Passed:** `10` test files, `46` tests. |
+| `pnpm run test` | **Passed:** `11` test files, `47` tests. |
 | `pnpm exec prisma validate` | **Passed:** `The schema at prisma\schema.prisma is valid`. |
 | `pnpm exec prisma generate` | **Passed:** Prisma Client v5.22.0 generated. |
 | `pnpm run build` | First attempt stopped in `prisma generate` with a Windows `EPERM` rename of the Prisma query-engine DLL. A standalone `prisma generate` then succeeded; the retry **passed**: compilation, TypeScript, static page generation (`31/31`), and build traces completed. Next reported the middleware convention deprecation. |
+| `pnpm exec tsx scripts/check-m2-static.ts` | **Passed:** 27 Prisma models, 9 M2 tables, 32 added columns, 17 indexes, 54 named constraints / 24 CHECK constraints; no rollback gaps or unexpected schema drift. One partial unique index and all CHECK constraints are separately identified as Prisma non-modeled. `verify-m2.sql` lists 17 indexes and selects all public CHECK constraints (not a fixed CHECK count). |
+| `pnpm exec vitest run scripts/__tests__/check-m2-static.test.ts` | **Passed:** 1 focused test on a tiny in-memory schema/migration/rollback/verify/runbook fixture. |
 
 Lint baseline findings, all in existing UI files:
 
@@ -63,7 +67,7 @@ None identified by this static, no-database review. This is not a production sec
 
 1. **Financial unlock is not enforced on the server.** `FinancialSecurityConfig` and `FinancialUnlockSession` are schema-only scaffolding (`prisma/schema.prisma:406-425`). No unlock route/session validator or financial permission helper is wired. Examples of currently exposed protected data include expense lists/categories/recurring expenses/petty-cash balances (`src/app/api/pengeluaran/route.ts:65-134`), complete DailyClose data (`src/app/api/tutup-hari/route.ts:20-75,288-352`), and report metrics (`src/app/api/laporan/route.ts:74-82`). These routes use legacy role permissions, not the separate financial key. The print-view boolean in `src/lib/visit-folio.ts:476-499` is an in-memory helper, not server authorization for a user-facing print endpoint.
 2. **Cash-day boundary and version do not meet the cash-book requirement.** `getDayBounds()` creates UTC midnight bounds (`src/lib/daily-metrics.ts:62-63`); the payment query sums amounts without a method breakdown (`:166-177,224`). New close writes do not set `calcVersion` (`src/app/api/tutup-hari/route.ts:288-344`), while the schema default is `LEGACY_UTC_V1` (`prisma/schema.prisma:533`). Thus static code does not establish WIB business-day bucketing, `uangMasuk` per method, or `WIB_CASH_V2` for new closes.
-3. **Known seed credential/history hygiene remains a release concern.** `prisma/seed.ts` contains the local seed-password setup (line 41); `docs/DECISIONS.md` section 2 records that the plaintext seed password was committed while the repository was public. The required history scan details below identify file and commit subject only; no password/hash is reproduced. Confirm all accounts are rotated/deactivated and do not use the historical database.
+3. **Historical credential/database exposure remains a release concern.** S3/S7 are historical exposure findings, not new code defects. Prior public history included the seed-password commit and `prisma/dev.db`; only file/commit subjects are recorded and no credential or personal data is reproduced. Mitigate with GL1 (build a fresh database and do not reuse the historical DB), GL2 (rotate deployment secrets and affected account credentials; remove old environment values), and S8 (make the repository private and re-check the Vercel Git integration). Deactivate unused seed accounts.
 4. **CSV formula injection is not neutralized.** The guest APOA CSV only doubles quote characters (`src/app/(dashboard)/tamu/page.tsx:212`); the Daily Flash CSV directly joins cells (`src/app/(dashboard)/laporan/page.tsx:105`). Neither uses a formula-prefix sanitizer. The guest export contains user-controlled text fields, so quoting alone is insufficient.
 5. **Public login has no throttling or failed-login audit.** `POST /api/auth/login` is public and returns on unknown/inactive users or bad passwords before audit logging (`src/app/api/auth/login/route.ts:11-47`). `LoginThrottle`, `LoginAttemptLog`, the HMAC helper, and purge CLI exist, but the login handler does not use them (`prisma/schema.prisma:61-88`; `src/lib/unknown-username-hash.ts`; `scripts/purge-login-retention.ts`).
 6. **Out-of-scope operations and legacy roles remain in the user-facing product.** The sidebar includes reports, property setup, and role-based links (`src/components/DashboardShell.tsx:31-40`); reservation UI exposes tape chart, OTA commissions, Extra Bed, and Early Check-In (`src/app/(dashboard)/reservasi/page.tsx:716-774,1371-1515`); folio payment includes card, OTA, and deposit options (`src/app/(dashboard)/folio/page.tsx:375-381`); report UI includes occupancy, ADR, RevPAR, accrual/USALI (`src/app/(dashboard)/laporan/page.tsx:171-300`). The root redirects to `/laporan` (`src/app/page.tsx:5-13`).
@@ -139,7 +143,7 @@ There are no server actions. All 10 dashboard pages are protected by `src/app/(d
 
 | Output | Location | Formula neutralization | Server-side unlock |
 | --- | --- | --- | --- |
-| APOA/WNA guest CSV | `src/app/(dashboard)/tamu/page.tsx:195-218` | **No.** Quote escaping at line 212 is not formula-prefix neutralization. |
+| APOA/WNA guest CSV | `src/app/(dashboard)/tamu/page.tsx:195-218` | **No.** Quote escaping at line 212 is not formula-prefix neutralization. It also includes masked identity-number fragments in the `Nomor (Masked)` column (K9 is FAIL); it does not include plaintext IDs. |
 | Daily Flash CSV | `src/app/(dashboard)/laporan/page.tsx:81-110` | **No.** Cells are joined directly at line 105. |
 | Excel exports | None found | N/A | No monthly/daily Excel exporter |
 | Print | Browser `window.print()` on folio/report pages (`folio/page.tsx:258`; `laporan/page.tsx:159`) | N/A | Client print of already-returned data; no financial unlock |
@@ -153,7 +157,7 @@ There are no server actions. All 10 dashboard pages are protected by `src/app/(d
 - Demo buttons: none found on `/login` (`src/app/login/page.tsx:51-107`).
 - `User.aktif`: checked during session resolution (`src/lib/auth.ts:67-86`); login checks it too (`api/auth/login/route.ts:30-38`). Protected API handlers use the resolver. Logout only clears a cookie and returns no protected data.
 - Login throttling/failed-login logging: absent from login handler. `LoginThrottle`/`LoginAttemptLog` schema and SQL exist, plus an HMAC helper and purge script; login does not reference these models/helper. Failed logins return before `createAuditLog`; only successful login is audited.
-- History/file hygiene: current Git index contains no `.env*` or `*.db`; `.gitignore:34,37-38` ignores local env/database files. Local env filenames exist but their contents were not read. Historical path scan found `prisma/dev.db` in commits with subjects `Development` and `konfigurasi vercel dan supabase` (2026-11-26), and the later `chore(repo): untrack prisma/dev.db and ignore local sqlite database files` commit (2026-11-29). `docs/DECISIONS.md` section 2 records the seed-password exposure in `prisma/seed.ts`, commit subject `Development` (2026-11-26), while the repository was public. No `.env` path appeared in the history path scan. Only filenames and commit subjects are recorded here.
+- History/file hygiene: current Git index contains no `.env*` or `*.db`; `.gitignore:34,37-38` ignores local env/database files. Local env filenames exist but their contents were not read. Historical path scan found `prisma/dev.db` in commits with subjects `Development` and `konfigurasi vercel dan supabase` (2026-11-26), and the later `chore(repo): untrack prisma/dev.db and ignore local sqlite database files` commit (2026-11-29). `docs/DECISIONS.md` section 2 records the historical seed-password exposure in `prisma/seed.ts`, commit subject `Development` (2026-11-26), while the repository was public. No `.env` path appeared in the history path scan. Treat S3/S7 as history exposures; apply GL1 fresh DB, GL2 rotation/deactivation, and S8 private-repo verification. Only filenames and commit subjects are recorded here.
 - Automatic migration: `package.json` build/postinstall run Prisma generate and Next build only; no migration command. `vercel.json` only selects a deployment region. Runbook §1 prohibits `prisma migrate deploy` and `prisma db push`.
 
 ### Scope, pricing, money, cash and branding
@@ -162,38 +166,65 @@ There are no server actions. All 10 dashboard pages are protected by `src/app/(d
 - **Pricing:** `calculateStayPrice` and T5 expected-total tests do not exist. Current reservation pricing uses `RatePlan`/`RateCalendar` (`api/reservasi/route.ts:199-205`; `api/tarif/route.ts:101-134`). `RoomTypeTariff` model and effective-date uniqueness exist (`schema.prisma:137-149`); production seed declares the expected VIP/Standar/Ekonomi base and over-2 rates (`scripts/m2b-production-seed.sql:182-191`). That seed is not applied. Schema `TaxConfig` defaults are 10% (`schema.prisma:168-170`) while the production seed sets zero; the production path has no pricing test proving no tax lines.
 - **Cash:** daily metrics use UTC day bounds and do not honor a WIB `cutOffHariBisnis` (`daily-metrics.ts:62-63`). Payment aggregation selects only nominal, excludes `DIBAYAR_OTA`, and does not return per-method totals (`:166-177,224`). New day closes do not explicitly set `calcVersion`, leaving schema default `LEGACY_UTC_V1` (`schema.prisma:533`; `api/tutup-hari/route.ts:288-344`). Setoran form/calculation is not wired.
 - **Money:** Prisma `Float` maps the monetary fields to PostgreSQL `DOUBLE PRECISION`. The SQL migration documents whole-Rupiah storage and `Math.round` boundary rules (`migration.sql:5-9`); DECISIONS.md §1.2 specifies input/percentage/sum/write rounding and anchor remainder allocation. Allocation tests cover odd Rp 100.001 (`visit-folio.test.ts:72`). The audit did not establish the M3 pricing boundary rules across all current paths.
-- **Branding/language/format:** property settings exist but title, login, header and visit-print helper are not consistently sourced from them (`src/app/layout.tsx:5-6`; `login/page.tsx:60`; `DashboardShell.tsx:68,101`; `visit-folio.ts:507`). Leftover generic/placeholder text includes “Hotel Nusantara” (`prisma/seed.ts:15`) and a property placeholder (`properti/page.tsx:339`). Most UI is Indonesian, with English dashboard/export labels. `formatRupiah()` uses `id-ID`/IDR with zero decimals; short dates use `id-ID` (`src/lib/format.ts:3-25`), but date formatting does not specify `Asia/Jakarta` and datetime/24-hour formatting is not consistently enforced.
+- **Branding/language/format:** property settings exist but title, login, header and visit-print helper are not consistently sourced from them (`src/app/layout.tsx:5-6`; `login/page.tsx:60`; `DashboardShell.tsx:68,101`; `visit-folio.ts:507`). Leftover generic/placeholder text includes “Hotel Nusantara” (`prisma/seed.ts:15`) and a property placeholder (`properti/page.tsx:339`). Most UI is Indonesian, with English dashboard/export labels. Six `Intl.DateTimeFormat` calls omit `timeZone: "Asia/Jakarta"`: `src/lib/format.ts` (`formatTanggal`, `formatTanggalPendek`), `src/app/(dashboard)/users/page.tsx` (`formatJam`), `src/app/(dashboard)/reservasi/page.tsx` (`labelHari`, `labelTgl`), and `src/app/(dashboard)/properti/page.tsx` (`formatWaktu`). The APOA CSV filename derives from UTC `toISOString()`; print/export output needs an explicit WIB policy as well. Two `toLocaleDateString` calls already pass the Jakarta timezone (`src/lib/daily-metrics.ts:51`; `src/app/(dashboard)/pengeluaran/page.tsx:94`).
 - **Go-live/environment:** production seed is separate and creates no users; admin creation is a separate guarded script. Current app/build still includes local seed and generic labels. Deployment environment separation, configured secret values, repository privacy, Vercel integration, hosting/network restriction, backup restore, fresh DB state and production labels were not verified. Vercel config only specifies a region.
 
 ### M2 SQL static cross-check
 
-No static cross-check script exists in `scripts/`, `prisma/scripts/`, or `src/`. `scripts/verify-m2.sql` is DB-dependent and was not run. Read-only structural counts from the Prisma schema and migration source are:
+The Stage 2 `scripts/check-m2-static.ts` reads the schema, migration, rollback, verifier, and runbook without connecting to a database. `scripts/verify-m2.sql` remains DB-dependent and was not run. The checker reports:
 
 | Structural count | Count |
 | --- | ---: |
 | Prisma models | 27 |
 | `CREATE TABLE` in M2 migration | 9 |
 | `ADD COLUMN` clauses | 32 |
-| Constraint declarations (`ADD CONSTRAINT` plus inline `CONSTRAINT`) | 54 |
+| Named constraints (primary, unique, foreign-key and CHECK) | 54 |
+| `CHECK` constraints (not modeled by Prisma) | 24 |
 | `CREATE INDEX` / `CREATE UNIQUE INDEX` | 17 |
-| Migration and rollback SQL files | 2 |
+| `verify-m2.sql` index names | 17 |
+| `verify-m2.sql` CHECK selection | All public CHECK constraints; not a fixed count |
+| Runbook expected M2 indexes / CHECK constraints | 17 / 24 |
 
-These are source-structure counts, **not** evidence that every schema table/column/index/constraint matches SQL. The cross-check remains unverified; use the scratch-only Runbook M2 §2 steps 5 and 7 for DB verification/schema diff.
+The prior 31-column count omitted `User.mustChangePassword`; the prior 16-index count omitted the partial unique index `Kunjungan_bukuTamuPeriode_nomorBukuTamu_key`. The prior 20-CHECK count was an undercount by four; the checker enumerates the full 24 source declarations. All migration columns, ordinary indexes, and modelable constraints match Prisma; the known exceptions are the 24 CHECK constraints and the one partial unique index. Migration/rollback object comparison reports no gaps. This is source consistency only, **not** evidence of database state; run the documented scratch DB comparison only after operator approval.
+
+Checker stdout:
+
+```text
+M2 static schema-to-SQL check (no database connection)
+Prisma models: 27
+Migration CREATE TABLE: 9
+Migration ADD COLUMN: 32
+Migration CREATE INDEX: 17
+Migration named constraints: 54
+Migration CHECK constraints (not modeled by Prisma): 24
+verify-m2.sql expected index names: 17
+verify-m2.sql CHECK selection: all public CHECK constraints (not a fixed count)
+Runbook expected indexes / CHECK constraints: 17 / 24
+Expected index / runbook count agreement: pass / pass
+Migration objects missing from rollback: none
+Rollback objects missing from migration: none
+Migration columns not declared in Prisma: none
+Migration indexes not declared in Prisma: none
+Migration constraints not declared in Prisma (excluding CHECK): none
+Known non-modeled CHECK constraints (24): DailyClose_calcVersion_check, DailyClose_setoran_consistency_check, FinancialSecurityConfig_failedAttempts_check, FinancialSecurityConfig_singleton_check, ImportBatch_counts_nonnegative_check, ImportBatch_rollback_fields_check, ImportBatch_status_check, ImportMappingTemplate_headerRowIndex_check, Kunjungan_nomorBukuTamu_positive_check, LoginAttemptLog_unknown_no_verbatim_check, LoginThrottle_failedCount_check, LoginThrottle_scopeType_check, Property_bukuTamuResetPeriod_check, Property_bukuTamuStartingNumber_check, Property_bukuTamuZeroPad_check, Property_earlyCheckInFeePerHour_check, Property_kasAwalSetoran_check, Property_lateCheckOutPct_check, Property_maxGuestsPerRoom_check, Property_over2RateMode_check, Property_setoranRumusMode_check, Reservation_lateCheckOutWaived_check, RoomTypeTariff_rates_nonnegative_check, SequenceCounter_lastValue_check
+Known non-modeled partial indexes (1): Kunjungan_bukuTamuPeriode_nomorBukuTamu_key
+Index inventory disagreement with verify-m2.sql: none
+```
 
 ## 5. Checklist status counts
 
-Counts are over the **103** requirement rows in `REQUIREMENTS-CHECK.md`, including added DB8. Each row has one status.
+Counts are over the **106** requirement rows in `REQUIREMENTS-CHECK.md`, including DB8 and the three Stage 2 checklist additions. Each row has one status.
 
 | Status | Rows |
 | --- | ---: |
-| PASS | 22 |
-| PARTIAL | 15 |
-| FAIL | 9 |
+| PASS | 16 |
+| PARTIAL | 23 |
+| FAIL | 10 |
 | NOT STARTED | 38 |
 | BLOCKED | 6 |
-| UNCONFIRMED | 7 |
-| NEEDS DB TEST | 6 |
-| **Total** | **103** |
+| UNCONFIRMED | 8 |
+| NEEDS DB TEST | 5 |
+| **Total** | **106** |
 
 ## 6. Items blocked on client decisions
 
@@ -217,11 +248,11 @@ No DB test was run. Required operator-only checks:
 
 | Item | Required evidence | Runbook step |
 | --- | --- | --- |
-| M2 static/schema and migration verification (DB2/DB3) | Baseline, migration, verify, schema diff, rollback/reapply and counts on a disposable scratch DB | `docs/RUNBOOK-M2-TEST.md` §2 steps 1-7 |
+| M2 scratch schema/migration verification (DB3) | Baseline, migration, verify, schema diff, rollback/reapply and counts on a disposable scratch DB | `docs/RUNBOOK-M2-TEST.md` §2 steps 1-7 |
 | M2B fresh-build rehearsal / production-seed behavior (DB4/GL1) | Fresh schema, guarded seed preview/apply after room-map approval, verification and smoke test | `docs/RUNBOOK-M2-TEST.md` §2 steps 1-7; seed apply remains gated |
 | Backup/restore (GL5) | Restore drill and assigned owner; no real data | Runbook §2 plus the operator backup/restore procedure |
 | Real workbook reconciliation (GL6) | Offline/staging dry run only after M7; per-day/month totals and difference 0 | `docs/DECISIONS.md` §7(ii); not an M2 runbook action |
-| DB concurrency for Buku Tamu number (TE4) | Two concurrent requests against a disposable DB | Runbook §2 scratch-only setup; current test is in-memory only |
+| DB concurrency for Buku Tamu number (TE4) | Two concurrent requests against a disposable DB | Runbook §2 scratch-only setup; current `sequence-number.test.ts` concurrency test is in-memory and does not prove database concurrency |
 
 ## 8. Milestone progress
 
@@ -229,16 +260,18 @@ Percentage = rows marked PASS divided by rows explicitly tagged to that mileston
 
 | Milestone | PASS rows / tagged rows | PASS % |
 | --- | ---: | ---: |
-| M0 | 3 / 7 | 42.9% |
+| M0 | 3 / 8 | 37.5% |
 | M1 | 2 / 3 | 66.7% |
-| M2 (including M2B) | 12 / 22 | 54.5% |
+| M2 (including M2B) | 10 / 22 | 45.5% |
 | M2A | 0 / 12 | 0% |
-| M3 | 7 / 21 | 33.3% |
-| M4 | 2 / 6 | 33.3% |
-| M5 | 1 / 13 | 7.7% |
-| M6 | 0 / 2 | 0% |
+| M3 | 2 / 21 | 9.5% |
+| M4 | 1 / 7 | 14.3% |
+| M5 | 0 / 14 | 0% |
+| M6 | 0 / 3 | 0% |
 | M7 | 0 / 9 | 0% |
-| GL | 0 / 14 | 0% |
+| GL | 0 / 15 | 0% |
+
+M0 is **3/8 (37.5%) including** the two historical exposure rows S3/S7; excluding those two gives **3/6 (50%)**. The increase in its denominator includes GL13, whose live deployment state is unconfirmed by the operator.
 
 ## 9. Conflicts with the checklist
 
@@ -252,13 +285,13 @@ Percentage = rows marked PASS divided by rows explicitly tagged to that mileston
 - **K1-K3/DB7:** UTC day bounds conflict with WIB cash-basis dates; new closes default to `LEGACY_UTC_V1`.
 - **K6-K7:** daily CSV is client-side, monthly Excel export absent, and no formula sanitizer is used.
 - **B6-B8/U2:** no authenticated visit receipt print route or `terbilangRupiah`; title/login/header/receipt names are hardcoded instead of consistently using property settings.
-- **S3/S7:** seed-password and local database artifacts existed in public history; current index is clean of `.env*` and `*.db`, but history remains.
-- **DB2/DB8:** requested static schema-to-SQL checker is absent; the only M2 SQL verifier requires a DB and was not run.
+- **S3/S7:** seed-password and local database artifacts existed in public history; these are history exposures, not new code defects. Mitigate with GL1 fresh DB, GL2 rotation/deactivation, and S8 private-repository verification; current index is clean of `.env*` and `*.db`.
+- **DB2/DB8:** source-only checker now passes with expected Prisma exceptions (24 CHECK constraints and one partial unique index); DB3 scratch verification remains unrun.
 
 ## 10. Recommended next order of work
 
 1. Resolve the immediate client gates (room mapping/facilities, separate key behavior, cut-off/setoran decisions, hosting, spreadsheet choices and tax).
-2. Add/execute the static schema-to-SQL cross-check without DB access; then complete the documented M2 scratch rehearsal only with operator approval and the room-map gate respected.
+2. Keep the static checker green; complete the documented M2 scratch rehearsal only after operator approval and with the room-map gate respected.
 3. Complete M2A before any live financial use: central role mapping, server financial-key validation and field filtering for every route/page/print/export, access matrix, session revocation, login throttling and failed-login logging.
 4. Complete M3 pricing as a tariff-driven pure function, required T5 totals, date-boundary rules, check-in/payment wiring, late-fee charge/waive and audit cases.
 5. Complete M4 settings-backed branding, `terbilangRupiah`, and an authenticated server-enforced visit receipt print view.
@@ -269,4 +302,4 @@ Percentage = rows marked PASS divided by rows explicitly tagged to that mileston
 
 ## 11. Commit scope
 
-This audit changes only `docs/REQUIREMENTS-CHECK.md` and `docs/AUDIT-REPORT.md`. No source, schema, SQL, script, configuration, local database, or environment file was changed.
+Stage 2 changes only `docs/REQUIREMENTS-CHECK.md`, `docs/AUDIT-REPORT.md`, `docs/RUNBOOK-M2-TEST.md`, `docs/M2A-PLAN.md`, `scripts/check-m2-static.ts`, and `scripts/__tests__/check-m2-static.test.ts`. No application source, schema, migration, database, DB-connecting script, configuration, or environment file was changed.

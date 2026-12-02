@@ -10,6 +10,8 @@ Status: **Files only. Do not execute against any database until the operator exp
 > - **Never run `prisma db push`**: it omits PostgreSQL `CHECK` constraints and partial indexes. Use the reviewed raw SQL workflow only; never run `prisma migrate deploy`.
 > - `migration.sql` is **not idempotent**. Run it once per fresh database. Use `rollback.sql` only for an intentional disposable rehearsal rollback.
 > - The M2B production seed must **not** be applied until the owner confirms the corrected room mapping. Do not proceed past that gate before approval.
+> - Static inventory from the files (no DB connection): 27 Prisma models, 9 M2 `CREATE TABLE`s, 32 `ADD COLUMN`s, 17 indexes, 54 named constraints including 24 `CHECK`s. The 17 indexes include the `Kunjungan_bukuTamuPeriode_nomorBukuTamu_key` partial unique index.
+> - The older 31-column / 16-index / 20-CHECK tally was stale: `User.mustChangePassword` accounts for the extra column, the partial unique Kunjungan index accounts for the extra index, and the earlier CHECK tally was short by four. Use 32 / 17 / 24 as the source counts.
 
 ## 1. Fresh PowerShell Session & Target Guard
 
@@ -32,6 +34,16 @@ The wrappers print the host and database name. `m2-apply.ps1` asks for the exact
 ## 2. Phase A — Fresh Build Rehearsal (Required for Option B)
 
 Run this on an **empty scratch database**. This rehearsal covers the master baseline DDL, `migration.sql`, the M2B production seed, `verify-m2.sql`, app boot, and a smoke test. The seed apply step remains blocked until the owner confirms the room mapping.
+
+### Static file check (no DB)
+
+Run the source-only checker before any database rehearsal:
+
+```powershell
+pnpm exec tsx scripts/check-m2-static.ts
+```
+
+Expected counts: 27 models, 9 created tables, 32 added columns, 17 indexes, 54 named constraints, and 24 named CHECK constraints. Expected M2 indexes: 17; expected M2 CHECK constraints: 24. It checks migration/rollback object coverage, Prisma declarations, and the 17-index list in `verify-m2.sql`; that verifier reports all database CHECK constraints rather than asserting a fixed count. The one partial unique index and all CHECK constraints are reported separately because Prisma does not model them.
 
 1. Create an empty local disposable PostgreSQL database named `dinar_m2_scratch`.
 2. Generate and apply the master baseline DDL through the guarded wrapper:
@@ -66,7 +78,7 @@ Run this on an **empty scratch database**. This rehearsal covers the master base
 
    The production seed creates property settings (`DIN.AR`, check-in `13:00`, check-out `12:00`, business cut-off `00:00`, early check-in `0`, late check-out `10%`), zero tax/service charge, three room types and tariffs effective `2000-01-01 00:00 WIB`, the 21 rooms, and a trimmed expense-category list. It creates **no users or demo/operational data**. Create a test/staff account separately with `scripts/create-admin-account.ts`; the generated password is shown once and the account requires a password change.
 
-5. Run the read-only verification script. Its host guard requires `-v confirm_db_host` and an exact match to psql's connected host:
+5. Run the read-only verification script. Its host guard requires `-v confirm_db_host` and an exact match to psql's connected host. It selects the expected 17 named M2 indexes and reports all public CHECK constraints; the source migration contains 24 named M2 CHECK constraints, but this SQL query does not assert that fixed count. It verifies database state and does not modify it:
 
    ```powershell
    psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 -v confirm_db_host="$env:CONFIRM_DB_HOST" `

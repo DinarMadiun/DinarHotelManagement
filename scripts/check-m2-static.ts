@@ -1,0 +1,334 @@
+import fs from 'node:fs'
+import path from 'node:path'
+
+type SqlObject = {
+  key: string
+  table?: string
+}
+
+type M2Inputs = {
+  schema: string
+  migration: string
+  rollback: string
+  verify: string
+  runbook: string
+}
+
+export type M2StaticReport = {
+  counts: {
+    prismaModels: number
+    migrationTables: number
+    migrationAddedColumns: number
+    migrationIndexes: number
+    migrationConstraints: number
+    migrationChecks: number
+    verifyIndexesExpected: number
+    verifyChecksExpected: number | null
+    runbookIndexesExpected: number | null
+    runbookChecksExpected: number | null
+  }
+  rollbackDifferences: {
+    migrationMissingFromRollback: string[]
+    rollbackMissingFromMigration: string[]
+  }
+  expectedCountsAgree: {
+    verifyIndexes: boolean
+    runbook: boolean
+  }
+  schemaDrift: {
+    columns: string[]
+    indexes: string[]
+    constraints: string[]
+    knownChecks: string[]
+    knownPartialIndexes: string[]
+  }
+  verifyIndexesMissingFromMigration: string[]
+  migrationIndexesMissingFromVerify: string[]
+}
+
+function matches(source: string, expression: RegExp): string[] {
+  return [...source.matchAll(expression)].map((match) => match[1])
+}
+
+function parsePrismaModels(schema: string): {
+  models: Map<string, Set<string>>
+  modelNames: Set<string>
+  indexNames: Set<string>
+  constraintNames: Set<string>
+} {
+  const models = new Map<string, Set<string>>()
+  const indexNames = new Set<string>()
+  const constraintNames = new Set<string>()
+  const modelBlocks = [...schema.matchAll(/^model\s+(\w+)\s*\{([\s\S]*?)^\}/gm)]
+
+  for (const [, modelName, block] of modelBlocks) {
+    const fields = new Set<string>()
+
+    for (const line of block.split(/\r?\n/)) {
+      const field = line.match(/^\s*(\w+)\s+([A-Za-z]\w*)(?:\??\[\])?\s*(.*)$/)
+      if (!field || field[1].startsWith('@@')) continue
+
+      const [, fieldName, fieldType, attributes] = field
+      if (['String', 'Int', 'Boolean', 'Float', 'DateTime', 'Json', 'Bytes', 'BigInt', 'Decimal'].includes(fieldType)) {
+        fields.add(fieldName)
+      }
+      if (attributes.includes('@id')) constraintNames.add(`${modelName}_pkey`)
+      if (attributes.includes('@unique')) {
+        const key = `${modelName}_${fieldName}_key`
+        constraintNames.add(key)
+        indexNames.add(key)
+      }
+      const relationFields = attributes.match(/fields:\s*\[([^\]]+)\]/)?.[1]
+      if (attributes.includes('@relation') && relationFields) {
+        for (const [, foreignKeyField] of relationFields.matchAll(/(\w+)/g)) {
+          constraintNames.add(`${modelName}_${foreignKeyField}_fkey`)
+        }
+      }
+    }
+
+    for (const [, attribute, fieldList] of block.matchAll(/^\s*@@(id|unique|index)\s*\(\s*\[([^\]]+)\]/gm)) {
+      const fieldNames = fieldList
+        .split(',')
+        .map((field) => field.trim().match(/^(\w+)/)?.[1])
+        .filter((field): field is string => Boolean(field))
+      const name = attribute === 'id'
+        ? `${modelName}_pkey`
+        : `${modelName}_${fieldNames.join('_')}_${attribute === 'unique' ? 'key' : 'idx'}`
+      if (attribute === 'index') indexNames.add(name)
+      else constraintNames.add(name)
+    }
+
+    models.set(modelName, fields)
+  }
+
+  return { models, modelNames: new Set(models.keys()), indexNames, constraintNames }
+}
+
+function parseCreateTables(sql: string): Map<string, Set<string>> {
+  const tables = new Map<string, Set<string>>()
+  const statements = sql.matchAll(/CREATE\s+TABLE\s+"([^"]+)"\s*\(([\s\S]*?)\);/gi)
+
+  for (const [, table, body] of statements) {
+    const columns = new Set<string>()
+    for (const [, column] of body.matchAll(/^\s*"([^"]+)"\s+(?:TEXT|BOOLEAN|INTEGER|DOUBLE\s+PRECISION|TIMESTAMP(?:\(\d+\))?)(?:\s|,|$)/gim)) {
+      columns.add(column)
+    }
+    tables.set(table, columns)
+  }
+  return tables
+}
+
+function parseAddedColumns(sql: string): SqlObject[] {
+  const added: SqlObject[] = []
+  for (const [, table, body] of sql.matchAll(/ALTER\s+TABLE\s+"([^"]+)"([\s\S]*?);/gi)) {
+    for (const [, column] of body.matchAll(/\bADD\s+COLUMN\s+"([^"]+)"/gi)) {
+      added.push({ key: `${table}.${column}`, table })
+    }
+  }
+  return added
+}
+
+function parseIndexes(sql: string): Array<SqlObject & { name: string; definition: string; partial: boolean }> {
+  const indexes: Array<SqlObject & { name: string; definition: string; partial: boolean }> = []
+  for (const [, , name, table, definition] of sql.matchAll(/CREATE\s+(UNIQUE\s+)?INDEX\s+"([^"]+)"\s+ON\s+"([^"]+)"([\s\S]*?);/gi)) {
+    indexes.push({
+      key: `${table}.${name}`,
+      name,
+      table,
+      definition,
+      partial: /\bWHERE\b/i.test(definition),
+    })
+  }
+  return indexes
+}
+
+function parseConstraints(sql: string): Array<SqlObject & { name: string; kind: string }> {
+  const constraints: Array<SqlObject & { name: string; kind: string }> = []
+  const statements = [
+    ...[...sql.matchAll(/CREATE\s+TABLE\s+"([^"]+)"\s*\(([\s\S]*?)\);/gi)].map(([, table, body]) => [table, body] as const),
+    ...[...sql.matchAll(/ALTER\s+TABLE\s+"([^"]+)"([\s\S]*?);/gi)].map(([, table, body]) => [table, body] as const),
+  ]
+  for (const [table, body] of statements) {
+    for (const [, name, kind] of body.matchAll(/\bCONSTRAINT\s+"([^"]+)"\s+(PRIMARY\s+KEY|UNIQUE|FOREIGN\s+KEY|CHECK)\b/gi)) {
+      constraints.push({ key: name, name, kind: kind.toUpperCase(), table })
+    }
+  }
+  return constraints
+}
+
+function parseRollbackDrops(sql: string): {
+  tables: Set<string>
+  columns: Set<string>
+  indexes: Set<string>
+  constraints: Set<string>
+} {
+  const tables = new Set(matches(sql, /\bDROP\s+TABLE\s+IF\s+EXISTS\s+"([^"]+)"/gi))
+  const indexes = new Set(matches(sql, /\bDROP\s+INDEX\s+IF\s+EXISTS\s+"([^"]+)"/gi))
+  const columns = new Set<string>()
+  const constraints = new Set<string>()
+
+  for (const [, table, body] of sql.matchAll(/ALTER\s+TABLE\s+"([^"]+)"([\s\S]*?);/gi)) {
+    for (const [, column] of body.matchAll(/\bDROP\s+COLUMN\s+IF\s+EXISTS\s+"([^"]+)"/gi)) {
+      columns.add(`${table}.${column}`)
+    }
+    for (const [, name] of body.matchAll(/\bDROP\s+CONSTRAINT\s+IF\s+EXISTS\s+"([^"]+)"/gi)) {
+      constraints.add(name)
+    }
+  }
+  return { tables, columns, indexes, constraints }
+}
+
+function sorted(values: Iterable<string>): string[] {
+  return [...values].sort((a, b) => a.localeCompare(b))
+}
+
+export function analyzeM2Static(input: M2Inputs): M2StaticReport {
+  const prisma = parsePrismaModels(input.schema)
+  const createdTables = parseCreateTables(input.migration)
+  const addedColumns = parseAddedColumns(input.migration)
+  const migrationIndexes = parseIndexes(input.migration)
+  const migrationConstraints = parseConstraints(input.migration)
+  const rollbackDrops = parseRollbackDrops(input.rollback)
+
+  const migrationObjects = new Set<string>()
+  const rollbackObjects = new Set<string>()
+  for (const table of createdTables.keys()) migrationObjects.add(`table:${table}`)
+  for (const table of rollbackDrops.tables) rollbackObjects.add(`table:${table}`)
+  for (const [table, columns] of createdTables) {
+    for (const column of columns) {
+      migrationObjects.add(`column:${table}.${column}`)
+      if (rollbackDrops.tables.has(table)) rollbackObjects.add(`column:${table}.${column}`)
+    }
+  }
+  for (const column of addedColumns) migrationObjects.add(`column:${column.key}`)
+  for (const column of rollbackDrops.columns) rollbackObjects.add(`column:${column}`)
+  for (const index of migrationIndexes) migrationObjects.add(`index:${index.name}`)
+  for (const index of rollbackDrops.indexes) rollbackObjects.add(`index:${index}`)
+  for (const constraint of migrationConstraints) {
+    migrationObjects.add(`constraint:${constraint.name}`)
+    if (createdTables.has(constraint.table ?? '')) rollbackObjects.add(`constraint:${constraint.name}`)
+  }
+  for (const [, name] of input.rollback.matchAll(/\bDROP\s+CONSTRAINT\s+IF\s+EXISTS\s+"([^"]+)"/gi)) {
+    rollbackObjects.add(`constraint:${name}`)
+  }
+
+  const allMigrationColumns = new Map<string, Set<string>>()
+  for (const [table, columns] of createdTables) allMigrationColumns.set(table, new Set(columns))
+  for (const { key, table } of addedColumns) {
+    if (!table) continue
+    if (!allMigrationColumns.has(table)) allMigrationColumns.set(table, new Set())
+    allMigrationColumns.get(table)?.add(key.split('.').pop() ?? key)
+  }
+  const missingColumns: string[] = []
+  for (const [table, columns] of allMigrationColumns) {
+    const declared = prisma.models.get(table) ?? new Set<string>()
+    for (const column of columns) {
+      if (!declared.has(column)) missingColumns.push(`${table}.${column}`)
+    }
+  }
+
+  const knownPartialIndexes = migrationIndexes.filter((index) => index.partial).map((index) => index.name)
+  const missingIndexes = migrationIndexes
+    .filter((index) => !index.partial && !prisma.indexNames.has(index.name))
+    .map((index) => index.name)
+  const knownChecks = migrationConstraints.filter((constraint) => constraint.kind === 'CHECK').map((constraint) => constraint.name)
+  const missingConstraints = migrationConstraints
+    .filter((constraint) => constraint.kind !== 'CHECK' && !prisma.constraintNames.has(constraint.name))
+    .map((constraint) => `${constraint.kind} ${constraint.name}`)
+
+  const indexFilter = input.verify.match(/indexname\s+IN\s*\(([\s\S]*?)\)/i)?.[1] ?? ''
+  const verifyIndexes = matches(indexFilter, /'([^']+)'/g)
+  const checkFilter = input.verify.match(/conname\s+IN\s*\(([\s\S]*?)\)/i)?.[1]
+  const verifyChecks = checkFilter ? matches(checkFilter, /'([^']+)'/g) : null
+  const verifyIndexSet = new Set(verifyIndexes)
+  const migrationIndexNames = new Set(migrationIndexes.map((index) => index.name))
+  const verifyIndexSetMissingFromMigration = sorted([...verifyIndexSet].filter((name) => !migrationIndexNames.has(name)))
+  const migrationIndexSetMissingFromVerify = sorted([...migrationIndexNames].filter((name) => !verifyIndexSet.has(name)))
+  const runbookIndexMatch = input.runbook.match(/EXPECTED\s+M2\s+INDEX(?:ES)?\s*:\s*(\d+)/i)
+  const runbookCheckMatch = input.runbook.match(/EXPECTED\s+M2\s+CHECK\s+CONSTRAINTS\s*:\s*(\d+)/i)
+
+  const counts = {
+    prismaModels: prisma.modelNames.size,
+    migrationTables: createdTables.size,
+    migrationAddedColumns: addedColumns.length,
+    migrationIndexes: migrationIndexes.length,
+    migrationConstraints: migrationConstraints.length,
+    migrationChecks: knownChecks.length,
+    verifyIndexesExpected: verifyIndexes.length,
+    verifyChecksExpected: verifyChecks?.length ?? null,
+    runbookIndexesExpected: runbookIndexMatch ? Number(runbookIndexMatch[1]) : null,
+    runbookChecksExpected: runbookCheckMatch ? Number(runbookCheckMatch[1]) : null,
+  }
+
+  return {
+    counts,
+    rollbackDifferences: {
+      migrationMissingFromRollback: sorted([...migrationObjects].filter((object) => !rollbackObjects.has(object))),
+      rollbackMissingFromMigration: sorted([...rollbackObjects].filter((object) => !migrationObjects.has(object))),
+    },
+    expectedCountsAgree: {
+      verifyIndexes: counts.verifyIndexesExpected === counts.migrationIndexes,
+      runbook: counts.runbookIndexesExpected === counts.migrationIndexes && counts.runbookChecksExpected === counts.migrationChecks,
+    },
+    schemaDrift: {
+      columns: sorted(missingColumns),
+      indexes: sorted(missingIndexes),
+      constraints: sorted(missingConstraints),
+      knownChecks: sorted(knownChecks),
+      knownPartialIndexes: sorted(knownPartialIndexes),
+    },
+    verifyIndexesMissingFromMigration: verifyIndexSetMissingFromMigration,
+    migrationIndexesMissingFromVerify: migrationIndexSetMissingFromVerify,
+  }
+}
+
+function readInputFiles(root: string): M2Inputs {
+  const migrationDirectory = path.join(root, 'prisma', 'migrations', '20261129000000_hotel_dinar_m2')
+  return {
+    schema: fs.readFileSync(path.join(root, 'prisma', 'schema.prisma'), 'utf8'),
+    migration: fs.readFileSync(path.join(migrationDirectory, 'migration.sql'), 'utf8'),
+    rollback: fs.readFileSync(path.join(migrationDirectory, 'rollback.sql'), 'utf8'),
+    verify: fs.readFileSync(path.join(root, 'scripts', 'verify-m2.sql'), 'utf8'),
+    runbook: fs.readFileSync(path.join(root, 'docs', 'RUNBOOK-M2-TEST.md'), 'utf8'),
+  }
+}
+
+function printReport(report: M2StaticReport): void {
+  const { counts, rollbackDifferences, schemaDrift } = report
+  console.log('M2 static schema-to-SQL check (no database connection)')
+  console.log(`Prisma models: ${counts.prismaModels}`)
+  console.log(`Migration CREATE TABLE: ${counts.migrationTables}`)
+  console.log(`Migration ADD COLUMN: ${counts.migrationAddedColumns}`)
+  console.log(`Migration CREATE INDEX: ${counts.migrationIndexes}`)
+  console.log(`Migration named constraints: ${counts.migrationConstraints}`)
+  console.log(`Migration CHECK constraints (not modeled by Prisma): ${counts.migrationChecks}`)
+  console.log(`verify-m2.sql expected index names: ${counts.verifyIndexesExpected}`)
+  console.log(`verify-m2.sql CHECK selection: ${counts.verifyChecksExpected === null ? 'all public CHECK constraints (not a fixed count)' : `${counts.verifyChecksExpected} named constraints`}`)
+  console.log(`Runbook expected indexes / CHECK constraints: ${counts.runbookIndexesExpected ?? 'not stated'} / ${counts.runbookChecksExpected ?? 'not stated'}`)
+  console.log(`Expected index / runbook count agreement: ${report.expectedCountsAgree.verifyIndexes ? 'pass' : 'FAIL'} / ${report.expectedCountsAgree.runbook ? 'pass' : 'FAIL'}`)
+  console.log(`Migration objects missing from rollback: ${rollbackDifferences.migrationMissingFromRollback.length ? rollbackDifferences.migrationMissingFromRollback.join(', ') : 'none'}`)
+  console.log(`Rollback objects missing from migration: ${rollbackDifferences.rollbackMissingFromMigration.length ? rollbackDifferences.rollbackMissingFromMigration.join(', ') : 'none'}`)
+  console.log(`Migration columns not declared in Prisma: ${schemaDrift.columns.length ? schemaDrift.columns.join(', ') : 'none'}`)
+  console.log(`Migration indexes not declared in Prisma: ${schemaDrift.indexes.length ? schemaDrift.indexes.join(', ') : 'none'}`)
+  console.log(`Migration constraints not declared in Prisma (excluding CHECK): ${schemaDrift.constraints.length ? schemaDrift.constraints.join(', ') : 'none'}`)
+  console.log(`Known non-modeled CHECK constraints (${schemaDrift.knownChecks.length}): ${schemaDrift.knownChecks.join(', ')}`)
+  console.log(`Known non-modeled partial indexes (${schemaDrift.knownPartialIndexes.length}): ${schemaDrift.knownPartialIndexes.join(', ')}`)
+  console.log(`Index inventory disagreement with verify-m2.sql: ${report.verifyIndexesMissingFromMigration.length + report.migrationIndexesMissingFromVerify.length ? [...report.verifyIndexesMissingFromMigration, ...report.migrationIndexesMissingFromVerify].join(', ') : 'none'}`)
+
+  const drift = schemaDrift.columns.length + schemaDrift.indexes.length + schemaDrift.constraints.length
+  const rollbackDrift = rollbackDifferences.migrationMissingFromRollback.length + rollbackDifferences.rollbackMissingFromMigration.length
+  if (
+    drift > 0 ||
+    rollbackDrift > 0 ||
+    !report.expectedCountsAgree.verifyIndexes ||
+    !report.expectedCountsAgree.runbook ||
+    report.verifyIndexesMissingFromMigration.length > 0 ||
+    report.migrationIndexesMissingFromVerify.length > 0
+  ) {
+    process.exitCode = 1
+  }
+}
+
+if (process.argv[1]?.replace(/\\/g, '/').endsWith('/scripts/check-m2-static.ts')) {
+  printReport(analyzeM2Static(readInputFiles(process.cwd())))
+}
