@@ -1,68 +1,77 @@
 param(
-  [Parameter(Mandatory = $true)]
-  [string]$SqlFile,
-  [switch]$AllowRemote
+  [Parameter(Mandatory = $true)][string]$SqlFile,
+  [switch]$AllowRemote,
+  [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'lib\m2-apply-guards.ps1')
 
-if ([string]::IsNullOrWhiteSpace($env:DIRECT_URL)) {
-  throw 'DIRECT_URL must be set in this fresh PowerShell session.'
+$target = Resolve-M2ApplyTarget `
+  -DirectUrl $env:DIRECT_URL `
+  -DatabaseUrl $env:DATABASE_URL `
+  -ConfirmDbHost $env:CONFIRM_DB_HOST `
+  -AllowRemote:$AllowRemote
+
+Write-Host "Target host: $($target.Host)"
+Write-Host "Target database: $($target.DatabaseName)"
+
+if ($DryRun) {
+  Write-Host 'Dry run validation passed. No database connection was made.'
+  return
 }
+
+if (-not $target.HasPasswordField -or [string]::IsNullOrWhiteSpace($target.Username)) {
+  throw 'DIRECT_URL must include a username and password field for a real apply.'
+}
+
+if (-not (Test-Path -LiteralPath $SqlFile -PathType Leaf)) {
+  throw "SQL file not found: $SqlFile"
+}
+$resolvedSqlFile = (Resolve-Path -LiteralPath $SqlFile).Path
+
+$psql = Get-Command psql -CommandType Application -ErrorAction SilentlyContinue
+if (-not $psql) {
+  throw 'psql was not found on PATH.'
+}
+
+$confirmation = Read-Host "Type the database name '$($target.DatabaseName)' to continue"
+if ($confirmation -cne $target.DatabaseName) {
+  throw 'Database confirmation did not match.'
+}
+
+$arguments = @(
+  '--dbname', $target.CredentialFreeUrl,
+  '--username', $target.Username,
+  '--set=ON_ERROR_STOP=1',
+  '--file', $resolvedSqlFile
+)
+
+$startInfo = New-Object System.Diagnostics.ProcessStartInfo
+$startInfo.FileName = $psql.Source
+$startInfo.Arguments = ($arguments | ForEach-Object {
+  ConvertTo-M2ProcessArgument -Value $_
+}) -join ' '
+$startInfo.UseShellExecute = $false
+$startInfo.EnvironmentVariables['PGPASSWORD'] = $target.Password
+
+$process = New-Object System.Diagnostics.Process
+$process.StartInfo = $startInfo
+$exitCode = $null
 
 try {
-  $connection = [Uri]$env:DIRECT_URL
-} catch {
-  throw 'DIRECT_URL is not a valid PostgreSQL connection URL.'
+  if (-not $process.Start()) {
+    throw 'Unable to start psql.'
+  }
+  $process.WaitForExit()
+  $exitCode = $process.ExitCode
+} finally {
+  [void]$startInfo.EnvironmentVariables.Remove('PGPASSWORD')
+  $process.Dispose()
 }
 
-if ($connection.Scheme -notin @('postgres', 'postgresql')) {
-  throw 'DIRECT_URL must use the postgres or postgresql scheme.'
+if ($exitCode -ne 0) {
+  throw "psql failed with exit code $exitCode."
 }
 
-$targetHost = $connection.DnsSafeHost
-$databaseName = [Uri]::UnescapeDataString($connection.AbsolutePath.TrimStart('/'))
-if ([string]::IsNullOrWhiteSpace($targetHost) -or [string]::IsNullOrWhiteSpace($databaseName)) {
-  throw 'DIRECT_URL must include a hostname and database name.'
-}
-
-$confirmedHost = $env:CONFIRM_DB_HOST
-if ([string]::IsNullOrWhiteSpace($confirmedHost) -or $confirmedHost.Trim() -cne $targetHost) {
-  throw "Refusing to connect: DIRECT_URL host '$targetHost' must exactly match CONFIRM_DB_HOST."
-}
-
-if ($databaseName -notmatch '(?i)(scratch|restored)') {
-  throw "Refusing to apply M2 SQL: database name '$databaseName' must contain 'scratch' or 'restored'."
-}
-
-$remoteHostPattern = '(?i)(^|\.)((supabase\.co)|(supabase\.com)|(neon\.tech))$|vercel'
-if ($targetHost -match $remoteHostPattern -and -not $AllowRemote) {
-  throw "Refusing remote host '$targetHost'. Pass -AllowRemote only for an explicitly approved disposable target."
-}
-
-$resolvedSqlFile = (Resolve-Path -LiteralPath $SqlFile).Path
-if ([IO.Path]::GetExtension($resolvedSqlFile) -ine '.sql') {
-  throw 'SqlFile must be a .sql file.'
-}
-
-$psql = Get-Command psql -ErrorAction SilentlyContinue
-if (-not $psql) {
-  throw 'psql is required. Install the PostgreSQL client or use an equivalent guarded docker exec workflow.'
-}
-
-Write-Host "Target host: $targetHost"
-Write-Host "Target database: $databaseName"
-$typedDatabaseName = Read-Host "Type the database name '$databaseName' to continue"
-if ($typedDatabaseName -cne $databaseName) {
-  throw 'Database confirmation did not match; no SQL was run.'
-}
-
-& $psql.Source `
-  --dbname $env:DIRECT_URL `
-  --set=ON_ERROR_STOP=1 `
-  --set="confirm_db_host=$targetHost" `
-  --set="confirm_db_name=$databaseName" `
-  --file $resolvedSqlFile
-if ($LASTEXITCODE -ne 0) {
-  throw "psql failed with exit code $LASTEXITCODE."
-}
+Write-Host 'M2 SQL apply completed.'

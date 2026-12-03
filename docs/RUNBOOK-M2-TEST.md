@@ -4,9 +4,10 @@ Status: **Files only. Do not execute against any database until the operator exp
 
 > [!IMPORTANT]
 > - Use a **fresh PowerShell session**. Set variables manually; **do not load `.env.vercel`**.
-> - `psql` must be installed and available on `PATH` for the wrappers below (or use an equivalent guarded `docker exec` workflow).
+> - `psql` must be installed and available on `PATH` for actual SQL applies below (or use an equivalent guarded `docker exec` workflow); `-DryRun` and the offline guard tests do not invoke it.
 > - Every SQL file that can write data must run through `scripts/m2-apply.ps1` or `scripts/m2b-seed.ps1`; those wrappers check the host, require typed database confirmation for writes, and pass `ON_ERROR_STOP`.
-> - `scripts/m2-apply.ps1` only accepts database names containing `scratch` or `restored`. Remote Supabase/Neon/Vercel hosts are refused unless `-AllowRemote` is explicitly passed.
+> - `scripts/m2-apply.ps1` requires `DIRECT_URL` and `DATABASE_URL` to resolve to the same host, port, and database name. It only accepts database names containing `scratch` or `restored`, allows only local hosts by default, and permanently refuses Supabase, Neon, and Vercel hosts even with `-AllowRemote`.
+> - `m2-apply.ps1` rejects libpq target overrides (`PGHOST`, `PGHOSTADDR`, `PGDATABASE`, `PGSERVICE`, `PGSERVICEFILE`) and URL query parameters other than `sslmode` and `connect_timeout`. For a real apply, it passes the password to the `psql` child process through `PGPASSWORD`; the password is not placed on the command line.
 > - **Never run `prisma db push`**: it omits PostgreSQL `CHECK` constraints and partial indexes. Use the reviewed raw SQL workflow only; never run `prisma migrate deploy`.
 > - `migration.sql` is **not idempotent**. Run it once per fresh database. Use `rollback.sql` only for an intentional disposable rehearsal rollback.
 > - The M2B production seed must **not** be applied until the owner confirms the corrected room mapping. Do not proceed past that gate before approval.
@@ -21,7 +22,7 @@ Open a fresh PowerShell session and change to the application directory:
 Set-Location "D:\Sistem Manajemen Hotel\hotel-app"
 ```
 
-Point both application and direct URLs at the same disposable scratch database. `CONFIRM_DB_HOST` must exactly equal the hostname in `DIRECT_URL`.
+Point both application and direct URLs at the same disposable scratch database. The parsed host, port, and database name in both URLs must match. `CONFIRM_DB_HOST` must exactly match the canonical host string printed by the wrapper; for example, `localhost` is not equal to `127.0.0.1`. For IPv6 loopback, use `::1`.
 
 ```powershell
 $env:DATABASE_URL    = "postgresql://postgres:postgres@127.0.0.1:54329/dinar_m2_scratch"
@@ -29,7 +30,23 @@ $env:DIRECT_URL      = "postgresql://postgres:postgres@127.0.0.1:54329/dinar_m2_
 $env:CONFIRM_DB_HOST = "127.0.0.1"
 ```
 
-The wrappers print the host and database name. `m2-apply.ps1` asks for the exact database name before every SQL write. Never copy a production URL into this session.
+Use `-DryRun` first to validate both URLs and the target without invoking `psql` or connecting to a database:
+
+```powershell
+.\scripts\m2-apply.ps1 `
+  -SqlFile "D:\Sistem Manajemen Hotel\hotel-app\prisma\migrations\20261129000000_hotel_dinar_m2\migration.sql" `
+  -DryRun
+```
+
+By default, the wrapper allows only `localhost`, `127.0.0.1`, and `::1`. `-AllowRemote` permits other non-protected hosts; it never permits Supabase, Neon, or Vercel hosts. The wrapper prints the host and database name. It asks for the exact database name before every SQL write. Never copy a production URL into this session.
+
+The host comparison uses the host parsed from the URL (canonicalized for IP addresses); type that exact printed host into `CONFIRM_DB_HOST`. Do not set any of `PGHOST`, `PGHOSTADDR`, `PGDATABASE`, `PGSERVICE`, or `PGSERVICEFILE` in the session. URL query strings may contain only `sslmode` and `connect_timeout`; target-overriding parameters such as `host`, `hostaddr`, `dbname`, `service`, `port`, `user`, and `options` are refused.
+
+Run the offline process-isolated guard tests at any time; they use dummy URLs, invoke only `-DryRun`, and do not call `psql` or access a database:
+
+```powershell
+.\scripts\test-m2-apply-guards.ps1
+```
 
 ## 2. Phase A — Fresh Build Rehearsal (Required for Option B)
 
