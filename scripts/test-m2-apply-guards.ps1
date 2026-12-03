@@ -55,6 +55,24 @@ $cases = @(
     ShouldPass = $false
   },
   [pscustomobject]@{
+    Name = 'DATABASE_URL on same host but different database'
+    DirectUrl = 'postgresql://testuser@localhost:5432/dinar_m2_scratch'
+    DatabaseUrl = 'postgresql://appuser@localhost:5432/dinar_m2_restored'
+    ConfirmHost = 'localhost'
+    AllowRemote = $false
+    Pghost = $null
+    ShouldPass = $false
+  },
+  [pscustomobject]@{
+    Name = 'DATABASE_URL on same host but different port'
+    DirectUrl = 'postgresql://testuser@localhost:5432/dinar_m2_scratch'
+    DatabaseUrl = 'postgresql://appuser@localhost:5433/dinar_m2_scratch'
+    ConfirmHost = 'localhost'
+    AllowRemote = $false
+    Pghost = $null
+    ShouldPass = $false
+  },
+  [pscustomobject]@{
     Name = 'DIRECT_URL target-override query rejected'
     DirectUrl = 'postgresql://testuser@localhost:5432/dinar_m2_scratch?host=other'
     DatabaseUrl = 'postgresql://appuser@localhost:5432/dinar_m2_scratch'

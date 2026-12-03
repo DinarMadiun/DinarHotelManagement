@@ -120,6 +120,7 @@ ALTER TABLE "Property"
   DROP COLUMN IF EXISTS "rekeningTransfer";
 
 ALTER TABLE "User"
+  DROP COLUMN IF EXISTS "sessionVersion",
   DROP COLUMN IF EXISTS "mustChangePassword";
 
 COMMIT;

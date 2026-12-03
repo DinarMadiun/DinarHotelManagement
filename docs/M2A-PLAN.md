@@ -7,7 +7,7 @@ Status: **Plan only. No application code or database changes are part of this st
 Implement in small, testable groups; keep every access decision on the server.
 
 1. **Permission and CSRF contracts:** add `src/lib/permissions.ts` and `src/lib/csrf.ts`; update `src/lib/auth.ts`, account creation in `src/app/api/users/route.ts` and `src/app/api/users/[id]/route.ts`, `src/middleware.ts`, and role-dependent checks in `src/components/DashboardShell.tsx`, `src/app/login/page.tsx`, `src/app/ganti-password/page.tsx`, and `src/app/(dashboard)/users/page.tsx`.
-2. **Financial-key primitives:** add `src/lib/financial-unlock.ts` and `src/lib/financial-fields.ts`; add `src/app/api/financial-key/unlock/route.ts`, `src/app/api/financial-key/session/route.ts`, and `src/app/api/financial-key/change/route.ts`; add `scripts/manage-financial-key.ts` for initial set and developer reset; update `src/app/api/auth/logout/route.ts` and `src/app/api/users/[id]/route.ts` to revoke unlock sessions. Reuse `bcryptjs`, Prisma, and the existing schema models; do not persist a raw key or unlock token.
+2. **Financial-key primitives:** add `src/lib/financial-unlock.ts` and `src/lib/financial-fields.ts`; add `src/app/api/financial-key/unlock/route.ts`, `src/app/api/financial-key/session/route.ts`, and `src/app/api/financial-key/change/route.ts`; add `scripts/manage-financial-key.ts` for initial set and developer reset plus `scripts/reset-financial-key-lockout.ts` for a developer-only global-lockout reset; update `src/app/api/auth/logout/route.ts` and `src/app/api/users/[id]/route.ts` to revoke unlock sessions. Reuse `bcryptjs`, Prisma, and the existing schema models; do not persist a raw key or unlock token.
 3. **Server enforcement and response filtering:** update these existing API handlers:
    - `src/app/api/audit/route.ts`
    - `src/app/api/auth/change-password/route.ts`, `src/app/api/auth/login/route.ts`, `src/app/api/auth/logout/route.ts`, `src/app/api/auth/me/route.ts`
@@ -19,13 +19,13 @@ Implement in small, testable groups; keep every access decision on the server.
    - `src/app/api/users/route.ts`, `src/app/api/users/[id]/route.ts`
 
    The route inventory must cover all 24 existing `src/app/api/**/route.ts` files, the new financial-key routes, and every new print/export route. Add `src/lib/__tests__/m2a-route-inventory.test.ts`: walk `src/app/api` plus all print/export routes (including routes outside `(dashboard)`), normalize route paths and methods, compare them against the permission matrix in §4, and fail if any discovered route has no matrix entry. Also fail if any mutating handler lacks the shared Origin/Host guard. Keep API auth/enforcement tests near route code or in the existing test convention.
-4. **Login throttling and failed-login records:** add `src/lib/login-throttle.ts`; update `src/app/api/auth/login/route.ts` to use the database throttle, `LoginAttemptLog`, and the existing `src/lib/unknown-username-hash.ts`. Reuse the existing purge CLI; add a separate developer-only unlock/reset operation only if required by the agreed operational procedure.
+4. **Login throttling and failed-login records:** add `src/lib/login-throttle.ts`; update `src/app/api/auth/login/route.ts` to use the database throttle, `LoginAttemptLog`, and the existing `src/lib/unknown-username-hash.ts`. Reuse the existing purge CLI; add a separate developer-only login-throttle unlock/reset operation only if required by the agreed operational procedure.
 5. **UI, exports, and print:** change `src/app/page.tsx`, `src/app/(dashboard)/layout.tsx`, `src/components/DashboardShell.tsx`, `src/app/login/page.tsx`, `src/app/ganti-password/page.tsx`, and dashboard pages `reservasi`, `folio`, `kamar`, `tamu`, `tarif`, `pengeluaran`, `tutup-hari`, `laporan`, `properti`, and `users`. Remove role names/selectors/badges; keep operational stay and payment-recording workflows available without the key; gate only financial-section data/actions. In `src/app/(dashboard)/tamu/page.tsx`, remove `exportApoaCsv`, its button, and any related test if one exists; retain nationality and other guest fields. Add a server-authorized visit print page at `src/app/kunjungan/[id]/print/page.tsx` and any report export handlers under `src/app/api/exports/`; do not rely on a client-only flag or an unguarded download URL.
 6. **Tests and review:** add focused tests such as `src/lib/__tests__/permissions.test.ts`, `financial-unlock.test.ts`, `financial-fields.test.ts`, `login-throttle.test.ts`, and `m2a-route-inventory.test.ts`; run focused tests, lint, and build. Only after the owner confirms Phase A, run any DB-backed test using a local disposable scratch DB and the existing `CONFIRM_DB_HOST` guard. In M6 documentation, update `README.md` and add the Indonesian staff guide (`docs/PANDUAN-STAF.md`) to say foreign-guest reporting is manual through the official APOA portal; do not provide an APOA CSV workflow.
 
 Other APOA references to update during M2A after the code removal: the export function/button/subtitle in `src/app/(dashboard)/tamu/page.tsx`; the current-source guest-export finding and page/output rows in `docs/AUDIT-REPORT.md`; and G1/K7/K9 in `docs/REQUIREMENTS-CHECK.md`. Keep the WNA/nationality fields and counts; APOA CSV removal does not remove guest nationality data.
 
-No Prisma schema changes are planned initially: M2 already provides `FinancialSecurityConfig`, `FinancialUnlockSession`, `LoginThrottle`, and `LoginAttemptLog`. If implementation demonstrates a missing persisted invariant, stop and get approval before proposing a schema/migration change.
+M2 already provides `FinancialSecurityConfig`, `FinancialUnlockSession`, `LoginThrottle`, and `LoginAttemptLog`. This review adds only the approved `User.sessionVersion` field to the unapplied M2 schema/migration; any further persisted invariant requires separate approval before proposing a schema/migration change.
 
 ## 2. One working role and permission contract
 
@@ -41,7 +41,14 @@ No Prisma schema changes are planned initially: M2 already provides `FinancialSe
 - Store only a salted password hash in `FinancialSecurityConfig.keyHash`; never seed a default key. Initialize it through a one-time operator/developer CLI (`scripts/manage-financial-key.ts set`) that prompts without echoing input and prints neither the key nor hash.
 - A normal key change requires an authenticated active user and the current key. Verify the old key, hash the replacement with the existing password-hashing library, then in one transaction update the config and revoke every non-revoked `FinancialUnlockSession`.
 - Provide a separate break-glass `reset` CLI path for a developer/operator. Require the exact scratch/production target confirmation appropriate to the approved operating procedure, prompt for a new key, record the operator and timestamp, revoke all sessions, and never print the key. Do not add a web reset route.
-- Failed key attempts use a temporary lockout backed by `FinancialSecurityConfig.failedAttempts` and `lockedUntil`. Lockout updates must be atomic so concurrent attempts cannot bypass the threshold.
+- Require either at least 10 characters or at least 3 non-empty whitespace-separated words; preserve the entered key exactly and reject it if its UTF-8 encoding exceeds 72 bytes before bcrypt hashing.
+- Failed key attempts use a global lockout backed by `FinancialSecurityConfig.failedAttempts` and `lockedUntil`. Five consecutive failures cause a 1-minute lock; the next failed attempt after that lock expires causes 5 minutes, then 15 minutes, then 60 minutes (cap). Attempts during an active lock return the same generic locked response and do not extend the timer. A successful unlock resets both values. Updates must be atomic.
+- Add developer-only `scripts/reset-financial-key-lockout.ts` to clear only the global `failedAttempts` and `lockedUntil`, require guarded target confirmation, record a safe audit event, and never change or print the key. Because the key and lockout are global, any staff member can lock everyone out; this accepted availability risk must be monitored through safe audit events.
+
+### JWT session invalidation
+
+- Add `User.sessionVersion Int @default(0)` to the approved, unapplied M2 schema and migration. The DB value is the source of truth; every JWT carries a `sessionVersion` claim, and every authenticated request compares it with the active-user DB read already performed for `aktif`. Missing or mismatched claims fail closed, invalidating older tokens.
+- Increment `sessionVersion` transactionally on self-service password change, administrator password reset, and deactivation. Revoke the user's active `FinancialUnlockSession` rows on password change, administrator reset, and deactivation. New users start at version `0`; reactivation does not restore old tokens.
 
 ### Unlock token and server validation
 
@@ -61,7 +68,8 @@ No Prisma schema changes are planned initially: M2 already provides `FinancialSe
 
 ### CSRF and cookie contract
 
-- Existing `auth-token` cookies are `HttpOnly`, `SameSite=Lax`, and `Secure` only when `NODE_ENV=production` (`src/app/api/auth/login/route.ts:82-85`; refreshed on password change and cleared on logout with the same attributes). Preserve these flags and require HTTPS in production. The financial-unlock cookie is also `HttpOnly` and `Secure`, with `SameSite=Strict`.
+- Existing `auth-token` cookies are `HttpOnly`, `SameSite=Lax`, and `Secure` only when `NODE_ENV=production` (`src/app/api/auth/login/route.ts:82-85`; refreshed on password change and cleared on logout with the same attributes). Preserve these flags and require HTTPS in production. The financial-unlock cookie is also `HttpOnly` and `SameSite=Strict`, with `Secure` set by the same `NODE_ENV=production` condition.
+- Hotel-PC hosting consequence: `http://localhost` works for local development and is treated as a secure context by supported browsers for Secure cookies. A plain-HTTP LAN IP does not support those Secure cookies; LAN access requires HTTPS or a separately approved hosting decision.
 - Every mutating API route—including login, password change, logout, unlock, key change, expense write, folio charge/payment/void, check-in/out, day-close/reopen, user changes, and imports—must invoke one shared `requireSameOrigin(request)` guard before doing work. Require a valid `Origin` matching an explicit configured origin allowlist and validate the request Host against that same allowlist; reject missing/opaque/mismatched values with 403. Do not construct trust from an unchecked `Host` or wildcard preview domain. Configure production and approved preview origins explicitly.
 
 ## 4. Route-by-route response matrix
@@ -90,7 +98,7 @@ The Kunci Keuangan gates the financial section, not daily front-desk operations.
 | `GET /api/pengeluaran` | 403 generic locked response | Expense list/details, recurring items, petty cash, categories and totals | Entire response |
 | `POST /api/pengeluaran` | Write-only entry; return opaque ID and status only | Entry plus allowed detail | Lists, amounts/details, categories, totals and balances |
 | `PUT /api/pengeluaran/[id]` | 403 | Update/resolve expense, with audit record | Entire action |
-| `GET /api/properti` | Safe operational identity fields only if needed by UI | Full settings | Bank text, tax and financial settings |
+| `GET /api/properti` | Exactly property name, address, phone, check-in time, check-out time, and late-check-out percentage | Full settings | Bank/transfer text, tax settings, and every other financial setting |
 | `PUT /api/properti` | 403 | Edit property settings, tax, transfer/bank text; audit changes | Entire mutation |
 | `GET /api/reservasi` | Guest/stay/room details, individual amounts due/paid, payment method and operational status | Same plus financial aggregates and waiver details | Aggregates and waived-fee data |
 | `POST /api/reservasi` | Create reservation/visit and perform check-in; include individual stay amounts due/paid | Same plus authorized financial fields | Aggregates and waiver details |
@@ -103,7 +111,7 @@ The Kunci Keuangan gates the financial section, not daily front-desk operations.
 | `POST /api/tarif` | 403 | Create/edit tariffs with audit event | Entire mutation |
 | `PUT/DELETE /api/tarif/[id]` | 403 | Authorized update/deactivation and audit record | Entire response |
 | `GET /api/tutup-hari` | Today’s room counts and money received per method only | DailyClose financial fields/history, expenses and aggregates | Close history, expected cash, variance, expenses, profit and all financial fields |
-| `POST /api/tutup-hari` | Submit blind counted-cash amount; return opaque ID/status only. Hide expected cash, variance and close history. This no-key blind-count flow is **UNCONFIRMED** pending owner approval. | View expected cash/variance and financial close details; close/reopen with audit and reason | Expected cash, variance, financial close/history, reopen |
+| `POST /api/tutup-hari` | Blind close is allowed. On success return exactly HTTP 201 `{ "id": "<opaque DailyClose id>", "status": "CLOSED" }`; do not echo the counted amount or return expected cash, variance, aggregates, or history | Close with full financial detail and audit record; view expected cash/variance and history; reopen with reason | Expected cash, variance, financial history, aggregates |
 | `GET /api/users` | 403 generic locked response | User management list, with no unnecessary secrets | Entire list |
 | `POST /api/users` | 403 | Create staff account; no role chooser | Entire mutation |
 | `PUT /api/users/[id]` | 403 | Manage/deactivate user; deactivation revokes unlock sessions | Entire mutation |
@@ -124,13 +132,13 @@ All pages require normal authentication. Ordinary staff can use front-desk workf
 | `/tamu` | Guest profile, nationality and ordinary guest fields; APOA CSV removed | Same; no APOA CSV | Identity numbers per privacy contract; CSV export removed |
 | `/tarif` | Read-only tariff list | Tariff editing and audit details | Create/edit/deactivate controls |
 | `/pengeluaran` | Write-only new expense form with opaque acknowledgement | Lists, recurring expenses, petty cash, categories and totals | Expense lists/details/amounts/totals |
-| `/tutup-hari` | Today’s room counts and receipts per method; blind counted-cash entry with opaque acknowledgement | Expected cash, variance, close fields/history, reopen controls | Expected cash, variance, expenses, profit, close history |
+| `/tutup-hari` | Today’s room counts and receipts per method; staff may close the day with a blind count and sees only `{ id, status: "CLOSED" }` | Expected cash, variance, close fields/history, reopen controls | Expected cash, variance, expenses, profit, close history |
 | `/laporan` | Today’s room counts and `uangMasuk` per method only | Full reports, aggregates and financial print/export | Expenses, `labaKas`, `posisiKas`, expected cash, variance |
-| `/properti` | Safe operational identity details only | Property settings, tax and bank/transfer text editing | Settings and financial fields |
+| `/properti` | Name, address, phone, check-in/out times, and late-check-out percentage only | Property settings, tax and bank/transfer text editing | Bank/transfer text, tax, and all other settings |
 | `/users` | Locked | User management | Entire page |
-| `/kunjungan/[id]/print` (planned, outside `(dashboard)`) | Shared server auth/unlock helpers allow an authenticated staff member to print an individual guest receipt, including due/paid amount and any charged late-fee line | Same operational receipt; financial-only waiver history remains restricted | Waiver list/reasons and aggregate financial data; charged receipt line is not hidden |
+| `/kunjungan/[id]/print` (planned, outside `(dashboard)`) | Shared server auth/unlock helpers allow an authenticated staff member to print an individual guest receipt, including due/paid amount and any charged late-fee line; property header uses only name, address, phone, check-in/out times, and late-check-out percentage | Same operational receipt; financial-only waiver history remains restricted | Bank/transfer text, tax settings, waiver list/reasons, and aggregate financial data; charged receipt line is not hidden |
 | `/api/exports/daily`, `/api/exports/monthly` (planned) | Generic locked 403; no report bytes | Server-generated reports with audit events | Entire report export |
-| Browser print on folio/report | Folio prints individual operational receipt; report print contains only today’s allowed operational fields | Authorized financial report print | Same fields as server response |
+| Browser print on folio/report | Folio/receipt prints operational stay details and the safe property fields only; report print contains only today’s allowed operational fields | Authorized financial report print | Same fields as server response |
 | APOA/WNA CSV | Removed; foreign-guest reporting is manual through the official APOA portal | Removed | No CSV route, control, or file |
 
 APOA CSV option (a) is decided: remove it because the client did not request it. This removes `exportApoaCsv`, its button, and any related test if found, but keeps nationality and other guest fields. The README and Indonesian staff guide must state that foreign-guest reporting is manual through the official APOA portal. Other exports, including daily/monthly report exports, remain key-gated.
@@ -149,15 +157,21 @@ APOA CSV option (a) is decided: remove it because the client did not request it.
 | Test group | Mock/unit coverage | DB required |
 | --- | --- | --- |
 | Permission matrix: each permission, legacy role mapping, unknown role, missing/inactive user, and default DENY | Yes; pure `can()` tests | No |
-| Unlock: correct/wrong key, lockout, 15-minute expiry, malformed/missing cookie, key change/reset revocation, deactivation, logout, and one-time EXPIRE audit | Most validation and route branches with Prisma/hash/clock mocks | Yes for transaction races, unique token-hash persistence, revocation query behavior, and atomic failed-attempt updates |
-| Field filtering: each mixed API response, full financial endpoint 403 without key, valid key response, strips identity number entirely, no-key exports and print | Yes; pure response-filter tests plus mocked route tests | No |
+| Unlock/key policy: minimum-length and 72-byte boundaries, exact 1m/5m/15m/60m lockout sequence, active-lock behavior, developer reset, 15-minute expiry, key change/reset revocation, deactivation/logout, and one-time EXPIRE audit | Pure policy/route tests with mocked hash, clock, and Prisma responses | Yes for concurrent attempts, atomic lockout updates, reset audit, and durable session revocation |
+| Session invalidation: JWT version match/mismatch, missing claim, password change, administrator reset, deactivation, and FinancialUnlockSession revocation | Token and route logic can use mocked active-user queries/Prisma | Yes for persisted version increments, transaction behavior, and unlock-row revocation |
+| Field filtering: every mixed API response, exact safe-property allowlist, no-key daily-close response shape, full financial endpoint 403 without key, identity-number stripping, exports and print | Yes; pure allowlist/response tests plus mocked route tests | No |
 | Login throttling: username/IP window, progressive delay, unknown-user HMAC+length, fail-closed missing HMAC secret, generic response, no password in log | Logic and route behavior can use mocked Prisma/clock | Yes for concurrent increments and durable lockout/audit writes |
 | UI routes and direct URL/API checks | Component/page tests and mocked `fetch` for locked/expired/no-key states | No, except any test that verifies DB-backed current-user/session resolution |
+| Route inventory and CSRF coverage: every `src/app/api/**/route.ts`, print/export route, and mutating handler | Filesystem inventory and static route/matrix/guard assertions; no DB | No |
 
 Any DB-backed suite must use only a **local disposable scratch database**, set `CONFIRM_DB_HOST` to its exact local host, and include a unique database name containing `scratch`. Do not run these tests or connect to any database until the owner confirms Phase A has passed. No production, shared, restored-real-data, or remote DB is allowed for M2A tests.
 
 ## 7. Decisions to carry into implementation
 
-- Recommendation: remove pending expense approval for new expenses. Mark each new expense approved by the authenticated working-role user immediately; leave existing rows untouched and keep a keyed, audited path to resolve any legacy pending row. Do not add a new approval workflow.
+- Recommendation: remove pending expense approval for new expenses. Mark each new expense approved by the authenticated working-role user immediately; leave existing legacy rows untouched and use only the existing key-gated, audited update for any required legacy resolution. Do not add an approval workflow.
 - Record new expenses without the key as write-only submissions with an opaque ID/status acknowledgement; never return expense detail/list/total without the key.
+- Day close without the key is allowed as a blind close. Its success response contains exactly an opaque `id` and `status: "CLOSED"`; expected cash, variance, entered amount, and close history remain key-gated. Viewing financial close details or reopening a day requires the key.
+- A mistaken expense cannot be corrected without the key. Do not build a separate no-key correction path; the existing expense update route stays key-gated and audited.
+- The safe no-key property allowlist is exactly name, address, phone, check-in time, check-out time, and late-check-out percentage. Receipt print uses only those property fields and never bank text or tax settings.
+- Use `User.sessionVersion` as the DB-backed JWT revocation counter, incrementing it on password change, administrator reset, and deactivation; revoke the user's financial unlock rows on those events. Add no other session persistence fields without approval.
 - Remove all legacy role names from UI and API payloads after central mapping; do not infer financial unlock from the mapped role.

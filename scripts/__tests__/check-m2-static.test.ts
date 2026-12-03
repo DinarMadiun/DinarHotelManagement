@@ -35,12 +35,17 @@ ALTER TABLE "Existing"
 DROP TABLE IF EXISTS "Fresh";
 `,
   verify: `
+\\set expected_m2_add_column_count 1
 \\set expected_m2_index_count 2
 \\set expected_m2_check_count 1
+WITH expected_columns(table_name, column_name) AS (
+  VALUES ('Existing', 'extra')
+)
+SELECT COUNT(*) FROM expected_columns
 indexname IN ('Fresh_name_idx', 'Existing_extra_key')
 conname IN ('Existing_extra_check')
 `,
-  runbook: `EXPECTED M2 INDEXES: 2\nEXPECTED M2 CHECK CONSTRAINTS: 1`,
+  runbook: `EXPECTED M2 ADD COLUMNS: 1\nEXPECTED M2 INDEXES: 2\nEXPECTED M2 CHECK CONSTRAINTS: 1`,
 }
 
 describe('analyzeM2Static', () => {
@@ -56,8 +61,10 @@ describe('analyzeM2Static', () => {
       migrationIndexes: 2,
       migrationConstraints: 2,
       migrationChecks: 1,
+      verifyAddedColumnsExpected: 1,
       verifyIndexesExpected: 2,
       verifyChecksExpected: 1,
+      runbookAddedColumnsExpected: 1,
       runbookIndexesExpected: 2,
       runbookChecksExpected: 1,
     })
@@ -69,6 +76,7 @@ describe('analyzeM2Static', () => {
       { table: 'Existing', columns: ['extra'] },
     ])
     expect(report.expectedCountsAgree).toEqual({
+      verifyAddedColumns: true,
       verifyIndexes: true,
       runbook: true,
       verifyChecks: true,
@@ -83,6 +91,16 @@ describe('analyzeM2Static', () => {
     expect(report.migrationIndexesMissingFromVerify).toEqual([])
     expect(report.migrationChecksMissingFromVerify).toEqual([])
     expect(hasM2StaticFailures(report)).toBe(false)
+  })
+
+  it('fails when an added column is absent from verify-m2.sql', () => {
+    const report = analyzeM2Static({
+      ...fixture,
+      verify: fixture.verify.replace("  VALUES ('Existing', 'extra')\n", '  VALUES\n'),
+    })
+
+    expect(report.migrationAddedColumnsMissingFromVerify).toEqual(['Existing.extra'])
+    expect(hasM2StaticFailures(report)).toBe(true)
   })
 
   it('fails when an added column is not dropped by the rollback', () => {
@@ -110,12 +128,15 @@ describe('analyzeM2Static', () => {
     const report = analyzeM2Static({
       ...fixture,
       verify: fixture.verify
+        .replace('\\set expected_m2_add_column_count 1\n', '')
         .replace('\\set expected_m2_index_count 2\n', '')
         .replace('\\set expected_m2_check_count 1\n', ''),
     })
 
+    expect(report.counts.verifyAddedColumnsExpected).toBeNull()
     expect(report.counts.verifyIndexesExpected).toBeNull()
     expect(report.counts.verifyChecksExpected).toBeNull()
+    expect(report.expectedCountsAgree.verifyAddedColumns).toBe(false)
     expect(report.expectedCountsAgree.verifyIndexes).toBe(false)
     expect(report.expectedCountsAgree.verifyChecks).toBe(false)
     expect(hasM2StaticFailures(report)).toBe(true)

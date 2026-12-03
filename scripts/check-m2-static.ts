@@ -24,8 +24,10 @@ export type M2StaticReport = {
     migrationIndexes: number
     migrationConstraints: number
     migrationChecks: number
+    verifyAddedColumnsExpected: number | null
     verifyIndexesExpected: number | null
     verifyChecksExpected: number | null
+    runbookAddedColumnsExpected: number | null
     runbookIndexesExpected: number | null
     runbookChecksExpected: number | null
   }
@@ -35,6 +37,7 @@ export type M2StaticReport = {
     rollbackMissingFromMigration: string[]
   }
   expectedCountsAgree: {
+    verifyAddedColumns: boolean
     verifyIndexes: boolean
     runbook: boolean
     verifyChecks: boolean
@@ -48,6 +51,8 @@ export type M2StaticReport = {
   }
   verifyIndexesMissingFromMigration: string[]
   migrationIndexesMissingFromVerify: string[]
+  verifyAddedColumnsMissingFromMigration: string[]
+  migrationAddedColumnsMissingFromVerify: string[]
   verifyChecksMissingFromMigration: string[]
   migrationChecksMissingFromVerify: string[]
 }
@@ -348,10 +353,20 @@ export function analyzeM2Static(input: M2Inputs): M2StaticReport {
 
   const indexFilter = verifySql.match(/indexname\s+IN\s*\(([\s\S]*?)\)/i)?.[1] ?? ''
   const verifyIndexes = matches(indexFilter, /'([^']+)'/g)
+  const addedColumnFilter = verifySql.match(
+    /WITH\s+expected_columns\s*\(\s*table_name\s*,\s*column_name\s*\)\s+AS\s*\(\s*VALUES([\s\S]*?)\)\s*SELECT/i,
+  )?.[1] ?? ''
+  const verifyAddedColumns = [...addedColumnFilter.matchAll(/\(\s*'([^']+)'\s*,\s*'([^']+)'\s*\)/g)]
+    .map(([, table, column]) => `${table}.${column}`)
   const checkFilter = verifySql.match(/conname\s+IN\s*\(([\s\S]*?)\)/i)?.[1]
   const verifyChecks = checkFilter ? matches(checkFilter, /'([^']+)'/g) : null
+  const expectedAddedColumnCount = Number(verifySql.match(/\\set\s+expected_m2_add_column_count\s+(\d+)/i)?.[1] ?? NaN)
   const expectedIndexCount = Number(verifySql.match(/\\set\s+expected_m2_index_count\s+(\d+)/i)?.[1] ?? NaN)
   const expectedCheckCount = Number(verifySql.match(/\\set\s+expected_m2_check_count\s+(\d+)/i)?.[1] ?? NaN)
+  const verifyAddedColumnSet = new Set(verifyAddedColumns)
+  const migrationAddedColumnSet = new Set(addedColumns.map(({ key }) => key))
+  const verifyAddedColumnsMissingFromMigration = sorted([...verifyAddedColumnSet].filter((column) => !migrationAddedColumnSet.has(column)))
+  const migrationAddedColumnsMissingFromVerify = sorted([...migrationAddedColumnSet].filter((column) => !verifyAddedColumnSet.has(column)))
   const verifyIndexSet = new Set(verifyIndexes)
   const migrationIndexNames = new Set(migrationIndexes.map((index) => index.name))
   const verifyIndexSetMissingFromMigration = sorted([...verifyIndexSet].filter((name) => !migrationIndexNames.has(name)))
@@ -362,6 +377,7 @@ export function analyzeM2Static(input: M2Inputs): M2StaticReport {
   const migrationCheckSetMissingFromVerify = sorted([...migrationCheckNames].filter((name) => !verifyCheckSet.has(name)))
   const runbookIndexMatch = input.runbook.match(/EXPECTED\s+M2\s+INDEX(?:ES)?\s*:\s*(\d+)/i)
   const runbookCheckMatch = input.runbook.match(/EXPECTED\s+M2\s+CHECK\s+CONSTRAINTS\s*:\s*(\d+)/i)
+  const runbookAddedColumnMatch = input.runbook.match(/EXPECTED\s+M2\s+ADD(?:ED)?\s+COLUMNS\s*:\s*(\d+)/i)
 
   const counts = {
     prismaModels: prisma.modelNames.size,
@@ -372,8 +388,10 @@ export function analyzeM2Static(input: M2Inputs): M2StaticReport {
     migrationIndexes: migrationIndexes.length,
     migrationConstraints: migrationConstraints.length,
     migrationChecks: knownChecks.length,
+    verifyAddedColumnsExpected: Number.isNaN(expectedAddedColumnCount) ? null : expectedAddedColumnCount,
     verifyIndexesExpected: Number.isNaN(expectedIndexCount) ? null : expectedIndexCount,
     verifyChecksExpected: Number.isNaN(expectedCheckCount) ? null : expectedCheckCount,
+    runbookAddedColumnsExpected: runbookAddedColumnMatch ? Number(runbookAddedColumnMatch[1]) : null,
     runbookIndexesExpected: runbookIndexMatch ? Number(runbookIndexMatch[1]) : null,
     runbookChecksExpected: runbookCheckMatch ? Number(runbookCheckMatch[1]) : null,
   }
@@ -391,8 +409,14 @@ export function analyzeM2Static(input: M2Inputs): M2StaticReport {
         columns: addedColumns.filter((column) => column.table === table).map(({ key }) => key.slice(table.length + 1)),
       })),
     expectedCountsAgree: {
+      verifyAddedColumns: counts.verifyAddedColumnsExpected === counts.migrationAddedColumns &&
+        verifyAddedColumns.length === counts.migrationAddedColumns &&
+        verifyAddedColumnsMissingFromMigration.length === 0 &&
+        migrationAddedColumnsMissingFromVerify.length === 0,
       verifyIndexes: counts.verifyIndexesExpected === counts.migrationIndexes && verifyIndexes.length === counts.migrationIndexes,
-      runbook: counts.runbookIndexesExpected === counts.migrationIndexes && counts.runbookChecksExpected === counts.migrationChecks,
+      runbook: counts.runbookAddedColumnsExpected === counts.migrationAddedColumns &&
+        counts.runbookIndexesExpected === counts.migrationIndexes &&
+        counts.runbookChecksExpected === counts.migrationChecks,
       verifyChecks: counts.verifyChecksExpected === counts.migrationChecks &&
         !Number.isNaN(expectedCheckCount) &&
         verifyChecks?.length === counts.migrationChecks &&
@@ -408,6 +432,8 @@ export function analyzeM2Static(input: M2Inputs): M2StaticReport {
     },
     verifyIndexesMissingFromMigration: verifyIndexSetMissingFromMigration,
     migrationIndexesMissingFromVerify: migrationIndexSetMissingFromVerify,
+    verifyAddedColumnsMissingFromMigration,
+    migrationAddedColumnsMissingFromVerify,
     verifyChecksMissingFromMigration: verifyCheckSetMissingFromMigration,
     migrationChecksMissingFromVerify: migrationCheckSetMissingFromVerify,
   }
@@ -439,10 +465,12 @@ function printReport(report: M2StaticReport): void {
   for (const { table, columns } of report.migrationAddedColumnsByTable) {
     console.log(`  ${table} (${columns.length}): ${columns.join(', ')}`)
   }
+  console.log(`verify-m2.sql expected added columns: ${counts.verifyAddedColumnsExpected ?? 'not stated'}`)
   console.log(`verify-m2.sql expected index names: ${counts.verifyIndexesExpected ?? 'not stated'}`)
   console.log(`verify-m2.sql expected CHECK constraints: ${counts.verifyChecksExpected ?? 'not stated'}`)
-  console.log(`Runbook expected indexes / CHECK constraints: ${counts.runbookIndexesExpected ?? 'not stated'} / ${counts.runbookChecksExpected ?? 'not stated'}`)
-  console.log(`Expected index / CHECK / runbook count agreement: ${report.expectedCountsAgree.verifyIndexes ? 'pass' : 'FAIL'} / ${report.expectedCountsAgree.verifyChecks ? 'pass' : 'FAIL'} / ${report.expectedCountsAgree.runbook ? 'pass' : 'FAIL'}`)
+  console.log(`Runbook expected added columns / indexes / CHECK constraints: ${counts.runbookAddedColumnsExpected ?? 'not stated'} / ${counts.runbookIndexesExpected ?? 'not stated'} / ${counts.runbookChecksExpected ?? 'not stated'}`)
+  console.log(`Expected added-column / index / CHECK / runbook count agreement: ${report.expectedCountsAgree.verifyAddedColumns ? 'pass' : 'FAIL'} / ${report.expectedCountsAgree.verifyIndexes ? 'pass' : 'FAIL'} / ${report.expectedCountsAgree.verifyChecks ? 'pass' : 'FAIL'} / ${report.expectedCountsAgree.runbook ? 'pass' : 'FAIL'}`)
+  console.log(`Added-column inventory disagreement with verify-m2.sql: ${report.verifyAddedColumnsMissingFromMigration.length + report.migrationAddedColumnsMissingFromVerify.length ? [...report.verifyAddedColumnsMissingFromMigration, ...report.migrationAddedColumnsMissingFromVerify].join(', ') : 'none'}`)
   console.log(`Migration objects missing from rollback: ${rollbackDifferences.migrationMissingFromRollback.length ? rollbackDifferences.migrationMissingFromRollback.join(', ') : 'none'}`)
   console.log(`Rollback objects missing from migration: ${rollbackDifferences.rollbackMissingFromMigration.length ? rollbackDifferences.rollbackMissingFromMigration.join(', ') : 'none'}`)
   console.log(`Migration columns not declared in Prisma: ${schemaDrift.columns.length ? schemaDrift.columns.join(', ') : 'none'}`)
@@ -465,10 +493,13 @@ export function hasM2StaticFailures(report: M2StaticReport): boolean {
     report.schemaDrift.indexes.length > 0 ||
     report.schemaDrift.constraints.length > 0 ||
     !report.expectedCountsAgree.verifyIndexes ||
+    !report.expectedCountsAgree.verifyAddedColumns ||
     !report.expectedCountsAgree.verifyChecks ||
     !report.expectedCountsAgree.runbook ||
     report.verifyIndexesMissingFromMigration.length > 0 ||
     report.migrationIndexesMissingFromVerify.length > 0 ||
+    report.verifyAddedColumnsMissingFromMigration.length > 0 ||
+    report.migrationAddedColumnsMissingFromVerify.length > 0 ||
     report.verifyChecksMissingFromMigration.length > 0 ||
     report.migrationChecksMissingFromVerify.length > 0 ||
     report.rollbackDifferences.migrationMissingFromRollback.length > 0 ||

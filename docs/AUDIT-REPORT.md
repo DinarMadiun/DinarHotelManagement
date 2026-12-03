@@ -40,7 +40,7 @@ No Prisma migration/diff, DB script, SQL verification script, DB-backed test, or
 | `pnpm exec prisma validate` | **Passed:** `The schema at prisma\schema.prisma is valid`. |
 | `pnpm exec prisma generate` | **Passed:** Prisma Client v5.22.0 generated. |
 | `pnpm run build` | First attempt stopped in `prisma generate` with a Windows `EPERM` rename of the Prisma query-engine DLL. A standalone `prisma generate` then succeeded; the retry **passed**: compilation, TypeScript, static page generation (`31/31`), and build traces completed. Next reported the middleware convention deprecation. |
-| `pnpm exec tsx scripts/check-m2-static.ts` | **Passed:** 27 Prisma models, 9 M2 tables with 72 declared columns, 32 `ADD COLUMN`s (104 column definitions total), 17 indexes, and 54 named constraints / 24 CHECK constraints; no rollback gaps or unexpected schema drift. `verify-m2.sql` asserts the named 17-index and 24-CHECK inventories. |
+| `pnpm exec tsx scripts/check-m2-static.ts` | **Passed:** 27 Prisma models, 9 M2 tables with 72 declared columns, 33 `ADD COLUMN`s (105 column definitions total), 17 indexes, and 54 named constraints / 24 CHECK constraints; no rollback gaps or unexpected schema drift. `verify-m2.sql` asserts the 33 added columns and the named 17-index / 24-CHECK inventories. |
 | `pnpm exec vitest run scripts/__tests__/check-m2-static.test.ts` | **Passed:** 5 focused tests on a tiny fixture, including the three required rollback/index/comment mutation failures and missing expected-count constants. |
 | `pnpm exec eslint scripts/check-m2-static.ts scripts/__tests__/check-m2-static.test.ts` | **Passed:** no findings in the changed checker or fixture test. |
 
@@ -179,16 +179,17 @@ The Stage 2 `scripts/check-m2-static.ts` reads the schema, migration, rollback, 
 | Prisma models | 27 |
 | `CREATE TABLE` in M2 migration | 9 |
 | Columns in `CREATE TABLE`s | 72 |
-| `ADD COLUMN` clauses | 32 |
-| Total migration column definitions | 104 |
+| `ADD COLUMN` clauses | 33 |
+| Total migration column definitions | 105 |
 | Named constraints (primary, unique, foreign-key and CHECK) | 54 |
 | `CHECK` constraints (not modeled by Prisma) | 24 |
 | `CREATE INDEX` / `CREATE UNIQUE INDEX` | 17 |
+| `verify-m2.sql` added-column names | 33 |
 | `verify-m2.sql` index names | 17 |
 | `verify-m2.sql` named CHECK constraints / expected count | 24 / 24 |
-| Runbook expected M2 indexes / CHECK constraints | 17 / 24 |
+| Runbook expected M2 added columns / indexes / CHECK constraints | 33 / 17 / 24 |
 
-The prior 31-column count omitted `User.mustChangePassword`; the prior 16-index count omitted `LoginThrottle_updatedAt_idx` (migration line 291). The partial unique Kunjungan index is also among the 17 but was not the missing count. The old 20-CHECK tally came from a superseded migration: six constraints were removed (`Property_lateCheckOutMode_check`, `Property_lateCheckOutGraceMinutes_check`, `Invoice_jenis_check`, `Invoice_tambahan_requires_paymentId_check`, `Invoice_status_check`, `Invoice_void_fields_check`) and ten were added (`Property_setoranRumusMode_check`, `Property_kasAwalSetoran_check`, `ImportMappingTemplate_headerRowIndex_check`, `ImportBatch_counts_nonnegative_check`, `ImportBatch_status_check`, `ImportBatch_rollback_fields_check`, `DailyClose_setoran_consistency_check`, `LoginThrottle_scopeType_check`, `LoginThrottle_failedCount_check`, `LoginAttemptLog_unknown_no_verbatim_check`), for 20 - 6 + 10 = 24. All migration columns, ordinary indexes, and modelable constraints match Prisma; the known exceptions are the 24 CHECK constraints and one partial unique index. Migration/rollback object comparison reports no gaps. This is source consistency only, **not** evidence of database state; do the scratch DB comparison only after operator approval.
+The earlier 31-column count omitted `User.mustChangePassword`; the later count of 32 included it; this pass adds `User.sessionVersion`, bringing `ADD COLUMN` to 33 and total column definitions to 105. The prior 16-index count omitted `LoginThrottle_updatedAt_idx` (migration line 291). The partial unique Kunjungan index is also among the 17 but was not the missing count. The old 20-CHECK tally came from a superseded migration: six constraints were removed (`Property_lateCheckOutMode_check`, `Property_lateCheckOutGraceMinutes_check`, `Invoice_jenis_check`, `Invoice_tambahan_requires_paymentId_check`, `Invoice_status_check`, `Invoice_void_fields_check`) and ten were added (`Property_setoranRumusMode_check`, `Property_kasAwalSetoran_check`, `ImportMappingTemplate_headerRowIndex_check`, `ImportBatch_counts_nonnegative_check`, `ImportBatch_status_check`, `ImportBatch_rollback_fields_check`, `DailyClose_setoran_consistency_check`, `LoginThrottle_scopeType_check`, `LoginThrottle_failedCount_check`, `LoginAttemptLog_unknown_no_verbatim_check`), for 20 - 6 + 10 = 24. All migration columns, ordinary indexes, and modelable constraints match Prisma; the known exceptions are the 24 CHECK constraints and one partial unique index. Migration/rollback object comparison reports no gaps. This is source consistency only, **not** evidence of database state; do the scratch DB comparison only after operator approval.
 
 Checker stdout:
 
@@ -197,12 +198,11 @@ M2 static schema-to-SQL check (no database connection)
 Prisma models: 27
 Migration CREATE TABLE: 9
 Migration CREATE TABLE columns: 72
-Migration ADD COLUMN: 32
-Migration columns total: 104
+Migration ADD COLUMN: 33
+Migration columns total: 105
 Migration CREATE INDEX: 17
 Migration named constraints: 54
 Migration CHECK constraints (not modeled by Prisma): 24
-verify-m2.sql expected index names: 17
 Migration ADD COLUMN by table:
   DailyClose (6): calcVersion, cutOffJam, kasDiharapkan, kasFisikHitung, selisihKas, catatanSetoran
   Folio (1): importBatchId
@@ -211,11 +211,13 @@ Migration ADD COLUMN by table:
   Payment (2): paymentGroupId, importBatchId
   Property (14): rekeningTransfer, namaPenandatangan, over2RateMode, childrenCountTowardOver2, maxGuestsPerRoom, earlyCheckInFeePerHour, lateCheckOutPct, requireAddressForAllGuests, bukuTamuPrefix, bukuTamuZeroPad, bukuTamuResetPeriod, bukuTamuStartingNumber, setoranRumusMode, kasAwalSetoran
   Reservation (6): kunjunganId, importBatchId, lateCheckOutWaivedFee, lateCheckOutWaivedReason, lateCheckOutWaivedAt, lateCheckOutWaivedById
-  User (1): mustChangePassword
+  User (2): mustChangePassword, sessionVersion
+verify-m2.sql expected added columns: 33
 verify-m2.sql expected index names: 17
 verify-m2.sql expected CHECK constraints: 24
-Runbook expected indexes / CHECK constraints: 17 / 24
-Expected index / CHECK / runbook count agreement: pass / pass / pass
+Runbook expected added columns / indexes / CHECK constraints: 33 / 17 / 24
+Expected added-column / index / CHECK / runbook count agreement: pass / pass / pass / pass
+Added-column inventory disagreement with verify-m2.sql: none
 Migration objects missing from rollback: none
 Rollback objects missing from migration: none
 Migration columns not declared in Prisma: none

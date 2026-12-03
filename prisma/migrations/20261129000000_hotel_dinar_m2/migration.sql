@@ -10,7 +10,8 @@ BEGIN;
 
 -- 1. Additive settings & open-rule columns on Property (A1, A2, A3, A4, D6, R4, R6)
 ALTER TABLE "User"
-  ADD COLUMN "mustChangePassword" BOOLEAN NOT NULL DEFAULT false;
+  ADD COLUMN "mustChangePassword" BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN "sessionVersion" INTEGER NOT NULL DEFAULT 0;
 
 ALTER TABLE "Property"
   ALTER COLUMN "cutOffHariBisnis" SET DEFAULT '00:00',

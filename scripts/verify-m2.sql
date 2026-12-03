@@ -6,6 +6,7 @@
 -- Expected M2 objects from migration.sql. Keep these aligned with the static checker.
 \set expected_m2_index_count 17
 \set expected_m2_check_count 24
+\set expected_m2_add_column_count 33
 --
 -- Host guard:
 --   Refuses to execute unless -v confirm_db_host=<hostname> is passed AND matches psql's :HOST!
@@ -32,7 +33,59 @@ SELECT (
 
 BEGIN TRANSACTION READ ONLY;
 
--- 1. Fail if the reviewed M2 index/check inventory is incomplete.
+-- 1. Fail if any M2 additive column is missing.
+WITH expected_columns(table_name, column_name) AS (
+  VALUES
+    ('DailyClose', 'calcVersion'),
+    ('DailyClose', 'cutOffJam'),
+    ('DailyClose', 'kasDiharapkan'),
+    ('DailyClose', 'kasFisikHitung'),
+    ('DailyClose', 'selisihKas'),
+    ('DailyClose', 'catatanSetoran'),
+    ('Folio', 'importBatchId'),
+    ('FolioCharge', 'importBatchId'),
+    ('Guest', 'importBatchId'),
+    ('Payment', 'paymentGroupId'),
+    ('Payment', 'importBatchId'),
+    ('Property', 'rekeningTransfer'),
+    ('Property', 'namaPenandatangan'),
+    ('Property', 'over2RateMode'),
+    ('Property', 'childrenCountTowardOver2'),
+    ('Property', 'maxGuestsPerRoom'),
+    ('Property', 'earlyCheckInFeePerHour'),
+    ('Property', 'lateCheckOutPct'),
+    ('Property', 'requireAddressForAllGuests'),
+    ('Property', 'bukuTamuPrefix'),
+    ('Property', 'bukuTamuZeroPad'),
+    ('Property', 'bukuTamuResetPeriod'),
+    ('Property', 'bukuTamuStartingNumber'),
+    ('Property', 'setoranRumusMode'),
+    ('Property', 'kasAwalSetoran'),
+    ('Reservation', 'kunjunganId'),
+    ('Reservation', 'importBatchId'),
+    ('Reservation', 'lateCheckOutWaivedFee'),
+    ('Reservation', 'lateCheckOutWaivedReason'),
+    ('Reservation', 'lateCheckOutWaivedAt'),
+    ('Reservation', 'lateCheckOutWaivedById'),
+    ('User', 'mustChangePassword'),
+    ('User', 'sessionVersion')
+)
+SELECT COUNT(*) = :expected_m2_add_column_count AS m2_add_column_count_ok
+FROM expected_columns expected
+JOIN information_schema.columns actual
+  ON actual.table_schema = 'public'
+  AND actual.table_name = expected.table_name
+  AND actual.column_name = expected.column_name
+\gset
+
+\if :m2_add_column_count_ok
+  \echo 'M2 additive column count passed.'
+\else
+  \echo 'ERROR: M2 additive column count differs from the expected count.'
+  \q 1
+\endif
+
+-- 2. Fail if the reviewed M2 index/check inventory is incomplete.
 SELECT COUNT(*) = :expected_m2_index_count AS m2_index_count_ok
 FROM pg_indexes
 WHERE schemaname = 'public'
@@ -103,7 +156,7 @@ WHERE connamespace = 'public'::regnamespace
   \q 1
 \endif
 
--- 2. Deterministic exact row counts across every table in schema public (zero PII selected)
+-- 3. Deterministic exact row counts across every table in schema public (zero PII selected)
 SELECT
   c.relname AS table_name,
   (
@@ -118,7 +171,7 @@ WHERE n.nspname = 'public'
   AND c.relkind = 'r'
 ORDER BY c.relname;
 
--- 3. Verify M2 partial & lookup indexes when M2 migration is applied
+-- 4. Verify M2 partial & lookup indexes when M2 migration is applied
 SELECT
   indexname,
   tablename,
@@ -146,7 +199,7 @@ WHERE schemaname = 'public'
   )
 ORDER BY indexname;
 
--- 4. Verify M2 CHECK constraints when M2 migration is applied
+-- 5. Verify M2 CHECK constraints when M2 migration is applied
 SELECT
   conrelid::regclass::text AS table_name,
   conname AS constraint_name,
