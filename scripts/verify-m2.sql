@@ -3,6 +3,10 @@
 -- Usage:
 --   psql "$DIRECT_URL" -v ON_ERROR_STOP=1 -v confirm_db_host="$CONFIRM_DB_HOST" -f scripts/verify-m2.sql
 --
+-- Expected M2 objects from migration.sql. Keep these aligned with the static checker.
+\set expected_m2_index_count 17
+\set expected_m2_check_count 24
+--
 -- Host guard:
 --   Refuses to execute unless -v confirm_db_host=<hostname> is passed AND matches psql's :HOST!
 
@@ -28,7 +32,78 @@ SELECT (
 
 BEGIN TRANSACTION READ ONLY;
 
--- 1. Deterministic exact row counts across every table in schema public (zero PII selected)
+-- 1. Fail if the reviewed M2 index/check inventory is incomplete.
+SELECT COUNT(*) = :expected_m2_index_count AS m2_index_count_ok
+FROM pg_indexes
+WHERE schemaname = 'public'
+  AND indexname IN (
+    'ImportBatch_fileHash_sheetName_idx',
+    'Kunjungan_guestId_idx',
+    'Kunjungan_importBatchId_idx',
+    'Kunjungan_bukuTamuPeriode_nomorBukuTamu_key',
+    'Guest_importBatchId_idx',
+    'Reservation_kunjunganId_idx',
+    'Reservation_importBatchId_idx',
+    'Folio_importBatchId_idx',
+    'FolioCharge_importBatchId_idx',
+    'Payment_paymentGroupId_idx',
+    'Payment_importBatchId_idx',
+    'RoomTypeTariff_roomTypeId_berlakuSejak_idx',
+    'LoginAttemptLog_createdAt_idx',
+    'LoginAttemptLog_userId_createdAt_idx',
+    'LoginAttemptLog_unknownUsernameHash_createdAt_idx',
+    'LoginThrottle_updatedAt_idx',
+    'FinancialUnlockSession_userId_expiresAt_idx'
+  )
+\gset
+
+\if :m2_index_count_ok
+  \echo 'M2 index count passed.'
+\else
+  \echo 'ERROR: M2 index count differs from the expected count.'
+  \q 1
+\endif
+
+SELECT COUNT(*) = :expected_m2_check_count AS m2_check_count_ok
+FROM pg_constraint
+WHERE connamespace = 'public'::regnamespace
+  AND contype = 'c'
+  AND conname IN (
+    'Property_over2RateMode_check',
+    'Property_maxGuestsPerRoom_check',
+    'Property_earlyCheckInFeePerHour_check',
+    'Property_lateCheckOutPct_check',
+    'Property_bukuTamuZeroPad_check',
+    'Property_bukuTamuResetPeriod_check',
+    'Property_bukuTamuStartingNumber_check',
+    'Property_setoranRumusMode_check',
+    'Property_kasAwalSetoran_check',
+    'ImportMappingTemplate_headerRowIndex_check',
+    'ImportBatch_counts_nonnegative_check',
+    'ImportBatch_status_check',
+    'ImportBatch_rollback_fields_check',
+    'Kunjungan_nomorBukuTamu_positive_check',
+    'Reservation_lateCheckOutWaived_check',
+    'DailyClose_calcVersion_check',
+    'DailyClose_setoran_consistency_check',
+    'RoomTypeTariff_rates_nonnegative_check',
+    'SequenceCounter_lastValue_check',
+    'LoginThrottle_scopeType_check',
+    'LoginThrottle_failedCount_check',
+    'LoginAttemptLog_unknown_no_verbatim_check',
+    'FinancialSecurityConfig_singleton_check',
+    'FinancialSecurityConfig_failedAttempts_check'
+  )
+\gset
+
+\if :m2_check_count_ok
+  \echo 'M2 CHECK constraint count passed.'
+\else
+  \echo 'ERROR: M2 CHECK constraint count differs from the expected count.'
+  \q 1
+\endif
+
+-- 2. Deterministic exact row counts across every table in schema public (zero PII selected)
 SELECT
   c.relname AS table_name,
   (
@@ -43,7 +118,7 @@ WHERE n.nspname = 'public'
   AND c.relkind = 'r'
 ORDER BY c.relname;
 
--- 2. Verify M2 partial & lookup indexes when M2 migration is applied
+-- 3. Verify M2 partial & lookup indexes when M2 migration is applied
 SELECT
   indexname,
   tablename,
@@ -71,7 +146,7 @@ WHERE schemaname = 'public'
   )
 ORDER BY indexname;
 
--- 3. Verify M2 CHECK constraints when M2 migration is applied
+-- 4. Verify M2 CHECK constraints when M2 migration is applied
 SELECT
   conrelid::regclass::text AS table_name,
   conname AS constraint_name,

@@ -35,13 +35,14 @@ No Prisma migration/diff, DB script, SQL verification script, DB-backed test, or
 
 | Command | Result |
 | --- | --- |
-| `pnpm run lint` | **Failed:** `13 errors, 2 warnings` (`15 problems` total). Errors are `react-hooks/set-state-in-effect`; warnings are missing hook dependencies. |
-| `pnpm run test` | **Passed:** `11` test files, `47` tests. |
+| `pnpm run lint` | **Failed:** `13 errors, 2 warnings` (`15 problems` total), all in existing UI files (`react-hooks/set-state-in-effect` plus missing hook dependencies); the checker and fixture test pass targeted ESLint. |
+| `pnpm run test` | **Passed:** `11` test files, `51` tests. |
 | `pnpm exec prisma validate` | **Passed:** `The schema at prisma\schema.prisma is valid`. |
 | `pnpm exec prisma generate` | **Passed:** Prisma Client v5.22.0 generated. |
 | `pnpm run build` | First attempt stopped in `prisma generate` with a Windows `EPERM` rename of the Prisma query-engine DLL. A standalone `prisma generate` then succeeded; the retry **passed**: compilation, TypeScript, static page generation (`31/31`), and build traces completed. Next reported the middleware convention deprecation. |
-| `pnpm exec tsx scripts/check-m2-static.ts` | **Passed:** 27 Prisma models, 9 M2 tables, 32 added columns, 17 indexes, 54 named constraints / 24 CHECK constraints; no rollback gaps or unexpected schema drift. One partial unique index and all CHECK constraints are separately identified as Prisma non-modeled. `verify-m2.sql` lists 17 indexes and selects all public CHECK constraints (not a fixed CHECK count). |
-| `pnpm exec vitest run scripts/__tests__/check-m2-static.test.ts` | **Passed:** 1 focused test on a tiny in-memory schema/migration/rollback/verify/runbook fixture. |
+| `pnpm exec tsx scripts/check-m2-static.ts` | **Passed:** 27 Prisma models, 9 M2 tables with 72 declared columns, 32 `ADD COLUMN`s (104 column definitions total), 17 indexes, and 54 named constraints / 24 CHECK constraints; no rollback gaps or unexpected schema drift. `verify-m2.sql` asserts the named 17-index and 24-CHECK inventories. |
+| `pnpm exec vitest run scripts/__tests__/check-m2-static.test.ts` | **Passed:** 5 focused tests on a tiny fixture, including the three required rollback/index/comment mutation failures and missing expected-count constants. |
+| `pnpm exec eslint scripts/check-m2-static.ts scripts/__tests__/check-m2-static.test.ts` | **Passed:** no findings in the changed checker or fixture test. |
 
 Lint baseline findings, all in existing UI files:
 
@@ -68,7 +69,7 @@ None identified by this static, no-database review. This is not a production sec
 1. **Financial unlock is not enforced on the server.** `FinancialSecurityConfig` and `FinancialUnlockSession` are schema-only scaffolding (`prisma/schema.prisma:406-425`). No unlock route/session validator or financial permission helper is wired. Examples of currently exposed protected data include expense lists/categories/recurring expenses/petty-cash balances (`src/app/api/pengeluaran/route.ts:65-134`), complete DailyClose data (`src/app/api/tutup-hari/route.ts:20-75,288-352`), and report metrics (`src/app/api/laporan/route.ts:74-82`). These routes use legacy role permissions, not the separate financial key. The print-view boolean in `src/lib/visit-folio.ts:476-499` is an in-memory helper, not server authorization for a user-facing print endpoint.
 2. **Cash-day boundary and version do not meet the cash-book requirement.** `getDayBounds()` creates UTC midnight bounds (`src/lib/daily-metrics.ts:62-63`); the payment query sums amounts without a method breakdown (`:166-177,224`). New close writes do not set `calcVersion` (`src/app/api/tutup-hari/route.ts:288-344`), while the schema default is `LEGACY_UTC_V1` (`prisma/schema.prisma:533`). Thus static code does not establish WIB business-day bucketing, `uangMasuk` per method, or `WIB_CASH_V2` for new closes.
 3. **Historical credential/database exposure remains a release concern.** S3/S7 are historical exposure findings, not new code defects. Prior public history included the seed-password commit and `prisma/dev.db`; only file/commit subjects are recorded and no credential or personal data is reproduced. Mitigate with GL1 (build a fresh database and do not reuse the historical DB), GL2 (rotate deployment secrets and affected account credentials; remove old environment values), and S8 (make the repository private and re-check the Vercel Git integration). Deactivate unused seed accounts.
-4. **CSV formula injection is not neutralized.** The guest APOA CSV only doubles quote characters (`src/app/(dashboard)/tamu/page.tsx:212`); the Daily Flash CSV directly joins cells (`src/app/(dashboard)/laporan/page.tsx:105`). Neither uses a formula-prefix sanitizer. The guest export contains user-controlled text fields, so quoting alone is insufficient.
+4. **CSV formula injection is not neutralized.** The current guest APOA CSV only doubles quote characters (`src/app/(dashboard)/tamu/page.tsx:212`); the Daily Flash CSV directly joins cells (`src/app/(dashboard)/laporan/page.tsx:105`). Neither uses a formula-prefix sanitizer. The client has decided to remove the APOA CSV in M2A, but that removal is not implemented in this source snapshot; the Daily Flash CSV still requires sanitization.
 5. **Public login has no throttling or failed-login audit.** `POST /api/auth/login` is public and returns on unknown/inactive users or bad passwords before audit logging (`src/app/api/auth/login/route.ts:11-47`). `LoginThrottle`, `LoginAttemptLog`, the HMAC helper, and purge CLI exist, but the login handler does not use them (`prisma/schema.prisma:61-88`; `src/lib/unknown-username-hash.ts`; `scripts/purge-login-retention.ts`).
 6. **Out-of-scope operations and legacy roles remain in the user-facing product.** The sidebar includes reports, property setup, and role-based links (`src/components/DashboardShell.tsx:31-40`); reservation UI exposes tape chart, OTA commissions, Extra Bed, and Early Check-In (`src/app/(dashboard)/reservasi/page.tsx:716-774,1371-1515`); folio payment includes card, OTA, and deposit options (`src/app/(dashboard)/folio/page.tsx:375-381`); report UI includes occupancy, ADR, RevPAR, accrual/USALI (`src/app/(dashboard)/laporan/page.tsx:171-300`). The root redirects to `/laporan` (`src/app/page.tsx:5-13`).
 
@@ -131,7 +132,7 @@ There are no server actions. All 10 dashboard pages are protected by `src/app/(d
 | `/reservasi` | Dashboard layout | No | Guest/reservation details, tape chart, OTA and extra-bed controls |
 | `/folio` | Dashboard layout | No | Charges, payments, balances; browser print |
 | `/kamar` | Dashboard layout | No | Room inventory/status |
-| `/tamu` | Dashboard layout | No | Guest details and APOA CSV |
+| `/tamu` | Dashboard layout | No | Guest details and current APOA CSV (approved for removal in M2A) |
 | `/tarif` | Dashboard layout | No | Rate plans/calendar and pricing |
 | `/pengeluaran` | Dashboard layout | No | Expenses, recurring expenses and petty cash |
 | `/tutup-hari` | Dashboard layout | No | Daily financial metrics and close history |
@@ -143,7 +144,7 @@ There are no server actions. All 10 dashboard pages are protected by `src/app/(d
 
 | Output | Location | Formula neutralization | Server-side unlock |
 | --- | --- | --- | --- |
-| APOA/WNA guest CSV | `src/app/(dashboard)/tamu/page.tsx:195-218` | **No.** Quote escaping at line 212 is not formula-prefix neutralization. It also includes masked identity-number fragments in the `Nomor (Masked)` column (K9 is FAIL); it does not include plaintext IDs. |
+| APOA/WNA guest CSV (current source; remove in M2A) | `src/app/(dashboard)/tamu/page.tsx:195-218` | **No.** Quote escaping at line 212 is not formula-prefix neutralization. It includes masked identity-number fragments in `Nomor (Masked)` (K9 remains FAIL until removal); it does not include plaintext IDs. Approved decision: remove the function/button and report foreign guests manually through the official APOA portal; preserve nationality and other guest fields. |
 | Daily Flash CSV | `src/app/(dashboard)/laporan/page.tsx:81-110` | **No.** Cells are joined directly at line 105. |
 | Excel exports | None found | N/A | No monthly/daily Excel exporter |
 | Print | Browser `window.print()` on folio/report pages (`folio/page.tsx:258`; `laporan/page.tsx:159`) | N/A | Client print of already-returned data; no financial unlock |
@@ -166,7 +167,7 @@ There are no server actions. All 10 dashboard pages are protected by `src/app/(d
 - **Pricing:** `calculateStayPrice` and T5 expected-total tests do not exist. Current reservation pricing uses `RatePlan`/`RateCalendar` (`api/reservasi/route.ts:199-205`; `api/tarif/route.ts:101-134`). `RoomTypeTariff` model and effective-date uniqueness exist (`schema.prisma:137-149`); production seed declares the expected VIP/Standar/Ekonomi base and over-2 rates (`scripts/m2b-production-seed.sql:182-191`). That seed is not applied. Schema `TaxConfig` defaults are 10% (`schema.prisma:168-170`) while the production seed sets zero; the production path has no pricing test proving no tax lines.
 - **Cash:** daily metrics use UTC day bounds and do not honor a WIB `cutOffHariBisnis` (`daily-metrics.ts:62-63`). Payment aggregation selects only nominal, excludes `DIBAYAR_OTA`, and does not return per-method totals (`:166-177,224`). New day closes do not explicitly set `calcVersion`, leaving schema default `LEGACY_UTC_V1` (`schema.prisma:533`; `api/tutup-hari/route.ts:288-344`). Setoran form/calculation is not wired.
 - **Money:** Prisma `Float` maps the monetary fields to PostgreSQL `DOUBLE PRECISION`. The SQL migration documents whole-Rupiah storage and `Math.round` boundary rules (`migration.sql:5-9`); DECISIONS.md §1.2 specifies input/percentage/sum/write rounding and anchor remainder allocation. Allocation tests cover odd Rp 100.001 (`visit-folio.test.ts:72`). The audit did not establish the M3 pricing boundary rules across all current paths.
-- **Branding/language/format:** property settings exist but title, login, header and visit-print helper are not consistently sourced from them (`src/app/layout.tsx:5-6`; `login/page.tsx:60`; `DashboardShell.tsx:68,101`; `visit-folio.ts:507`). Leftover generic/placeholder text includes “Hotel Nusantara” (`prisma/seed.ts:15`) and a property placeholder (`properti/page.tsx:339`). Most UI is Indonesian, with English dashboard/export labels. Six `Intl.DateTimeFormat` calls omit `timeZone: "Asia/Jakarta"`: `src/lib/format.ts` (`formatTanggal`, `formatTanggalPendek`), `src/app/(dashboard)/users/page.tsx` (`formatJam`), `src/app/(dashboard)/reservasi/page.tsx` (`labelHari`, `labelTgl`), and `src/app/(dashboard)/properti/page.tsx` (`formatWaktu`). The APOA CSV filename derives from UTC `toISOString()`; print/export output needs an explicit WIB policy as well. Two `toLocaleDateString` calls already pass the Jakarta timezone (`src/lib/daily-metrics.ts:51`; `src/app/(dashboard)/pengeluaran/page.tsx:94`).
+- **Branding/language/format:** property settings exist but title, login, header and visit-print helper are not consistently sourced from them (`src/app/layout.tsx:5-6`; `login/page.tsx:60`; `DashboardShell.tsx:68,101`; `visit-folio.ts:507`). Leftover generic/placeholder text includes “Hotel Nusantara” (`prisma/seed.ts:15`) and a property placeholder (`properti/page.tsx:339`). Most UI is Indonesian, with English dashboard/export labels. Six `Intl.DateTimeFormat` calls omit `timeZone: "Asia/Jakarta"`: `src/lib/format.ts` (`formatTanggal`, `formatTanggalPendek`), `src/app/(dashboard)/users/page.tsx` (`formatJam`), `src/app/(dashboard)/reservasi/page.tsx` (`labelHari`, `labelTgl`), and `src/app/(dashboard)/properti/page.tsx` (`formatWaktu`). The current APOA CSV filename derives from UTC `toISOString()` but the export is approved for removal in M2A; every retained export/print date must use an explicit WIB policy. Two `toLocaleDateString` calls already pass the Jakarta timezone (`src/lib/daily-metrics.ts:51`; `src/app/(dashboard)/pengeluaran/page.tsx:94`).
 - **Go-live/environment:** production seed is separate and creates no users; admin creation is a separate guarded script. Current app/build still includes local seed and generic labels. Deployment environment separation, configured secret values, repository privacy, Vercel integration, hosting/network restriction, backup restore, fresh DB state and production labels were not verified. Vercel config only specifies a region.
 
 ### M2 SQL static cross-check
@@ -177,15 +178,17 @@ The Stage 2 `scripts/check-m2-static.ts` reads the schema, migration, rollback, 
 | --- | ---: |
 | Prisma models | 27 |
 | `CREATE TABLE` in M2 migration | 9 |
+| Columns in `CREATE TABLE`s | 72 |
 | `ADD COLUMN` clauses | 32 |
+| Total migration column definitions | 104 |
 | Named constraints (primary, unique, foreign-key and CHECK) | 54 |
 | `CHECK` constraints (not modeled by Prisma) | 24 |
 | `CREATE INDEX` / `CREATE UNIQUE INDEX` | 17 |
 | `verify-m2.sql` index names | 17 |
-| `verify-m2.sql` CHECK selection | All public CHECK constraints; not a fixed count |
+| `verify-m2.sql` named CHECK constraints / expected count | 24 / 24 |
 | Runbook expected M2 indexes / CHECK constraints | 17 / 24 |
 
-The prior 31-column count omitted `User.mustChangePassword`; the prior 16-index count omitted the partial unique index `Kunjungan_bukuTamuPeriode_nomorBukuTamu_key`. The prior 20-CHECK count was an undercount by four; the checker enumerates the full 24 source declarations. All migration columns, ordinary indexes, and modelable constraints match Prisma; the known exceptions are the 24 CHECK constraints and the one partial unique index. Migration/rollback object comparison reports no gaps. This is source consistency only, **not** evidence of database state; run the documented scratch DB comparison only after operator approval.
+The prior 31-column count omitted `User.mustChangePassword`; the prior 16-index count omitted `LoginThrottle_updatedAt_idx` (migration line 291). The partial unique Kunjungan index is also among the 17 but was not the missing count. The old 20-CHECK tally came from a superseded migration: six constraints were removed (`Property_lateCheckOutMode_check`, `Property_lateCheckOutGraceMinutes_check`, `Invoice_jenis_check`, `Invoice_tambahan_requires_paymentId_check`, `Invoice_status_check`, `Invoice_void_fields_check`) and ten were added (`Property_setoranRumusMode_check`, `Property_kasAwalSetoran_check`, `ImportMappingTemplate_headerRowIndex_check`, `ImportBatch_counts_nonnegative_check`, `ImportBatch_status_check`, `ImportBatch_rollback_fields_check`, `DailyClose_setoran_consistency_check`, `LoginThrottle_scopeType_check`, `LoginThrottle_failedCount_check`, `LoginAttemptLog_unknown_no_verbatim_check`), for 20 - 6 + 10 = 24. All migration columns, ordinary indexes, and modelable constraints match Prisma; the known exceptions are the 24 CHECK constraints and one partial unique index. Migration/rollback object comparison reports no gaps. This is source consistency only, **not** evidence of database state; do the scratch DB comparison only after operator approval.
 
 Checker stdout:
 
@@ -193,14 +196,26 @@ Checker stdout:
 M2 static schema-to-SQL check (no database connection)
 Prisma models: 27
 Migration CREATE TABLE: 9
+Migration CREATE TABLE columns: 72
 Migration ADD COLUMN: 32
+Migration columns total: 104
 Migration CREATE INDEX: 17
 Migration named constraints: 54
 Migration CHECK constraints (not modeled by Prisma): 24
 verify-m2.sql expected index names: 17
-verify-m2.sql CHECK selection: all public CHECK constraints (not a fixed count)
+Migration ADD COLUMN by table:
+  DailyClose (6): calcVersion, cutOffJam, kasDiharapkan, kasFisikHitung, selisihKas, catatanSetoran
+  Folio (1): importBatchId
+  FolioCharge (1): importBatchId
+  Guest (1): importBatchId
+  Payment (2): paymentGroupId, importBatchId
+  Property (14): rekeningTransfer, namaPenandatangan, over2RateMode, childrenCountTowardOver2, maxGuestsPerRoom, earlyCheckInFeePerHour, lateCheckOutPct, requireAddressForAllGuests, bukuTamuPrefix, bukuTamuZeroPad, bukuTamuResetPeriod, bukuTamuStartingNumber, setoranRumusMode, kasAwalSetoran
+  Reservation (6): kunjunganId, importBatchId, lateCheckOutWaivedFee, lateCheckOutWaivedReason, lateCheckOutWaivedAt, lateCheckOutWaivedById
+  User (1): mustChangePassword
+verify-m2.sql expected index names: 17
+verify-m2.sql expected CHECK constraints: 24
 Runbook expected indexes / CHECK constraints: 17 / 24
-Expected index / runbook count agreement: pass / pass
+Expected index / CHECK / runbook count agreement: pass / pass / pass
 Migration objects missing from rollback: none
 Rollback objects missing from migration: none
 Migration columns not declared in Prisma: none
@@ -209,29 +224,30 @@ Migration constraints not declared in Prisma (excluding CHECK): none
 Known non-modeled CHECK constraints (24): DailyClose_calcVersion_check, DailyClose_setoran_consistency_check, FinancialSecurityConfig_failedAttempts_check, FinancialSecurityConfig_singleton_check, ImportBatch_counts_nonnegative_check, ImportBatch_rollback_fields_check, ImportBatch_status_check, ImportMappingTemplate_headerRowIndex_check, Kunjungan_nomorBukuTamu_positive_check, LoginAttemptLog_unknown_no_verbatim_check, LoginThrottle_failedCount_check, LoginThrottle_scopeType_check, Property_bukuTamuResetPeriod_check, Property_bukuTamuStartingNumber_check, Property_bukuTamuZeroPad_check, Property_earlyCheckInFeePerHour_check, Property_kasAwalSetoran_check, Property_lateCheckOutPct_check, Property_maxGuestsPerRoom_check, Property_over2RateMode_check, Property_setoranRumusMode_check, Reservation_lateCheckOutWaived_check, RoomTypeTariff_rates_nonnegative_check, SequenceCounter_lastValue_check
 Known non-modeled partial indexes (1): Kunjungan_bukuTamuPeriode_nomorBukuTamu_key
 Index inventory disagreement with verify-m2.sql: none
+CHECK inventory disagreement with verify-m2.sql: none
 ```
 
 ## 5. Checklist status counts
 
-Counts are over the **106** requirement rows in `REQUIREMENTS-CHECK.md`, including DB8 and the three Stage 2 checklist additions. Each row has one status.
+Counts are over the **107** requirement rows in `REQUIREMENTS-CHECK.md`, including DB8 and the Stage 2/M2A checklist additions. Each row has one status.
 
 | Status | Rows |
 | --- | ---: |
-| PASS | 16 |
-| PARTIAL | 23 |
+| PASS | 15 |
+| PARTIAL | 24 |
 | FAIL | 10 |
-| NOT STARTED | 38 |
-| BLOCKED | 6 |
+| NOT STARTED | 40 |
+| BLOCKED | 5 |
 | UNCONFIRMED | 8 |
 | NEEDS DB TEST | 5 |
-| **Total** | **106** |
+| **Total** | **107** |
 
 ## 6. Items blocked on client decisions
 
 - Confirm the 21-room mapping and provisional facilities before production seed apply (G5/GL9).
 - Choose spreadsheet writer/reader approach at the required pre-M5/M7 decision gates; include real advisory/audit evidence if selecting a library.
-- Confirm financial write-only expense entry without the key and the expense-approval decision.
-- Confirm `RUMUS SETORAN`, optional opening cash, and daily vs per-shift close.
+- Confirm whether to adopt the M2A recommendation to remove pending approval for new expenses; no-key write-only expense entry is part of the stated M2A boundary.
+- Confirm `RUMUS SETORAN`, optional opening cash, daily vs per-shift close, and whether the proposed no-key blind cash-count entry may proceed.
 - Confirm business-day cut-off hour; `00:00` is a provisional default.
 - Confirm room tariff mode for guests over two, whether children count, and any maximum guests.
 - Confirm Buku Tamu number format, prefix/padding, starting value from the paper book, and reset period.
@@ -252,7 +268,7 @@ No DB test was run. Required operator-only checks:
 | M2B fresh-build rehearsal / production-seed behavior (DB4/GL1) | Fresh schema, guarded seed preview/apply after room-map approval, verification and smoke test | `docs/RUNBOOK-M2-TEST.md` §2 steps 1-7; seed apply remains gated |
 | Backup/restore (GL5) | Restore drill and assigned owner; no real data | Runbook §2 plus the operator backup/restore procedure |
 | Real workbook reconciliation (GL6) | Offline/staging dry run only after M7; per-day/month totals and difference 0 | `docs/DECISIONS.md` §7(ii); not an M2 runbook action |
-| DB concurrency for Buku Tamu number (TE4) | Two concurrent requests against a disposable DB | Runbook §2 scratch-only setup; current `sequence-number.test.ts` concurrency test is in-memory and does not prove database concurrency |
+| DB concurrency for Buku Tamu number (TE4, PARTIAL) | Two concurrent requests against a disposable DB | Runbook §2 scratch-only setup; current `sequence-number.test.ts` concurrency test is in-memory and does not prove database concurrency. TE4 remains PARTIAL (not NEEDS DB TEST) because the in-memory test passes; the DB proof is still required. |
 
 ## 8. Milestone progress
 
@@ -261,13 +277,13 @@ Percentage = rows marked PASS divided by rows explicitly tagged to that mileston
 | Milestone | PASS rows / tagged rows | PASS % |
 | --- | ---: | ---: |
 | M0 | 3 / 8 | 37.5% |
-| M1 | 2 / 3 | 66.7% |
+| M1 | 1 / 3 | 33.3% |
 | M2 (including M2B) | 10 / 22 | 45.5% |
-| M2A | 0 / 12 | 0% |
+| M2A | 0 / 16 | 0% |
 | M3 | 2 / 21 | 9.5% |
 | M4 | 1 / 7 | 14.3% |
 | M5 | 0 / 14 | 0% |
-| M6 | 0 / 3 | 0% |
+| M6 | 0 / 4 | 0% |
 | M7 | 0 / 9 | 0% |
 | GL | 0 / 15 | 0% |
 

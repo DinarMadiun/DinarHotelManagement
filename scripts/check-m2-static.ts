@@ -18,15 +18,18 @@ export type M2StaticReport = {
   counts: {
     prismaModels: number
     migrationTables: number
+    migrationCreatedTableColumns: number
     migrationAddedColumns: number
+    migrationColumns: number
     migrationIndexes: number
     migrationConstraints: number
     migrationChecks: number
-    verifyIndexesExpected: number
+    verifyIndexesExpected: number | null
     verifyChecksExpected: number | null
     runbookIndexesExpected: number | null
     runbookChecksExpected: number | null
   }
+  migrationAddedColumnsByTable: Array<{ table: string; columns: string[] }>
   rollbackDifferences: {
     migrationMissingFromRollback: string[]
     rollbackMissingFromMigration: string[]
@@ -34,6 +37,7 @@ export type M2StaticReport = {
   expectedCountsAgree: {
     verifyIndexes: boolean
     runbook: boolean
+    verifyChecks: boolean
   }
   schemaDrift: {
     columns: string[]
@@ -44,10 +48,112 @@ export type M2StaticReport = {
   }
   verifyIndexesMissingFromMigration: string[]
   migrationIndexesMissingFromVerify: string[]
+  verifyChecksMissingFromMigration: string[]
+  migrationChecksMissingFromVerify: string[]
 }
 
 function matches(source: string, expression: RegExp): string[] {
   return [...source.matchAll(expression)].map((match) => match[1])
+}
+
+function stripSqlComments(sql: string): string {
+  const output = [...sql]
+  let state: 'normal' | 'single' | 'double' | 'line-comment' | 'block-comment' | 'dollar' = 'normal'
+  let blockDepth = 0
+  let dollarTag = ''
+
+  for (let index = 0; index < sql.length; index += 1) {
+    const current = sql[index]
+    const next = sql[index + 1]
+
+    if (state === 'line-comment') {
+      if (current === '\n' || current === '\r') {
+        state = 'normal'
+      } else {
+        output[index] = ' '
+      }
+      continue
+    }
+
+    if (state === 'block-comment') {
+      if (current === '/' && next === '*') {
+        output[index] = ' '
+        output[index + 1] = ' '
+        blockDepth += 1
+        index += 1
+      } else if (current === '*' && next === '/') {
+        output[index] = ' '
+        output[index + 1] = ' '
+        blockDepth -= 1
+        index += 1
+        if (blockDepth === 0) state = 'normal'
+      } else if (current !== '\n' && current !== '\r') {
+        output[index] = ' '
+      }
+      continue
+    }
+
+    if (state === 'single') {
+      if (current === "'" && next === "'") {
+        index += 1
+      } else if (current === "'") {
+        state = 'normal'
+      }
+      continue
+    }
+
+    if (state === 'double') {
+      if (current === '"' && next === '"') {
+        index += 1
+      } else if (current === '"') {
+        state = 'normal'
+      }
+      continue
+    }
+
+    if (state === 'dollar') {
+      if (sql.startsWith(dollarTag, index)) {
+        index += dollarTag.length - 1
+        state = 'normal'
+      }
+      continue
+    }
+
+    if (current === "'") {
+      state = 'single'
+      continue
+    }
+    if (current === '"') {
+      state = 'double'
+      continue
+    }
+    if (current === '-' && next === '-') {
+      output[index] = ' '
+      output[index + 1] = ' '
+      index += 1
+      state = 'line-comment'
+      continue
+    }
+    if (current === '/' && next === '*') {
+      output[index] = ' '
+      output[index + 1] = ' '
+      index += 1
+      blockDepth = 1
+      state = 'block-comment'
+      continue
+    }
+
+    if (current === '$') {
+      const tag = sql.slice(index).match(/^\$(?:[a-zA-Z_]\w*)?\$/)?.[0]
+      if (tag) {
+        dollarTag = tag
+        index += tag.length - 1
+        state = 'dollar'
+      }
+    }
+  }
+
+  return output.join('')
 }
 
 function parsePrismaModels(schema: string): {
@@ -183,12 +289,16 @@ function sorted(values: Iterable<string>): string[] {
 }
 
 export function analyzeM2Static(input: M2Inputs): M2StaticReport {
+  const migrationSql = stripSqlComments(input.migration)
+  const rollbackSql = stripSqlComments(input.rollback)
+  const verifySql = stripSqlComments(input.verify)
   const prisma = parsePrismaModels(input.schema)
-  const createdTables = parseCreateTables(input.migration)
-  const addedColumns = parseAddedColumns(input.migration)
-  const migrationIndexes = parseIndexes(input.migration)
-  const migrationConstraints = parseConstraints(input.migration)
-  const rollbackDrops = parseRollbackDrops(input.rollback)
+  const createdTables = parseCreateTables(migrationSql)
+  const addedColumns = parseAddedColumns(migrationSql)
+  const migrationIndexes = parseIndexes(migrationSql)
+  const migrationConstraints = parseConstraints(migrationSql)
+  const rollbackDrops = parseRollbackDrops(rollbackSql)
+  const migrationCreatedTableColumns = [...createdTables.values()].reduce((count, columns) => count + columns.size, 0)
 
   const migrationObjects = new Set<string>()
   const rollbackObjects = new Set<string>()
@@ -208,7 +318,7 @@ export function analyzeM2Static(input: M2Inputs): M2StaticReport {
     migrationObjects.add(`constraint:${constraint.name}`)
     if (createdTables.has(constraint.table ?? '')) rollbackObjects.add(`constraint:${constraint.name}`)
   }
-  for (const [, name] of input.rollback.matchAll(/\bDROP\s+CONSTRAINT\s+IF\s+EXISTS\s+"([^"]+)"/gi)) {
+  for (const [, name] of rollbackSql.matchAll(/\bDROP\s+CONSTRAINT\s+IF\s+EXISTS\s+"([^"]+)"/gi)) {
     rollbackObjects.add(`constraint:${name}`)
   }
 
@@ -236,26 +346,34 @@ export function analyzeM2Static(input: M2Inputs): M2StaticReport {
     .filter((constraint) => constraint.kind !== 'CHECK' && !prisma.constraintNames.has(constraint.name))
     .map((constraint) => `${constraint.kind} ${constraint.name}`)
 
-  const indexFilter = input.verify.match(/indexname\s+IN\s*\(([\s\S]*?)\)/i)?.[1] ?? ''
+  const indexFilter = verifySql.match(/indexname\s+IN\s*\(([\s\S]*?)\)/i)?.[1] ?? ''
   const verifyIndexes = matches(indexFilter, /'([^']+)'/g)
-  const checkFilter = input.verify.match(/conname\s+IN\s*\(([\s\S]*?)\)/i)?.[1]
+  const checkFilter = verifySql.match(/conname\s+IN\s*\(([\s\S]*?)\)/i)?.[1]
   const verifyChecks = checkFilter ? matches(checkFilter, /'([^']+)'/g) : null
+  const expectedIndexCount = Number(verifySql.match(/\\set\s+expected_m2_index_count\s+(\d+)/i)?.[1] ?? NaN)
+  const expectedCheckCount = Number(verifySql.match(/\\set\s+expected_m2_check_count\s+(\d+)/i)?.[1] ?? NaN)
   const verifyIndexSet = new Set(verifyIndexes)
   const migrationIndexNames = new Set(migrationIndexes.map((index) => index.name))
   const verifyIndexSetMissingFromMigration = sorted([...verifyIndexSet].filter((name) => !migrationIndexNames.has(name)))
   const migrationIndexSetMissingFromVerify = sorted([...migrationIndexNames].filter((name) => !verifyIndexSet.has(name)))
+  const migrationCheckNames = new Set(knownChecks)
+  const verifyCheckSet = new Set(verifyChecks ?? [])
+  const verifyCheckSetMissingFromMigration = sorted([...verifyCheckSet].filter((name) => !migrationCheckNames.has(name)))
+  const migrationCheckSetMissingFromVerify = sorted([...migrationCheckNames].filter((name) => !verifyCheckSet.has(name)))
   const runbookIndexMatch = input.runbook.match(/EXPECTED\s+M2\s+INDEX(?:ES)?\s*:\s*(\d+)/i)
   const runbookCheckMatch = input.runbook.match(/EXPECTED\s+M2\s+CHECK\s+CONSTRAINTS\s*:\s*(\d+)/i)
 
   const counts = {
     prismaModels: prisma.modelNames.size,
     migrationTables: createdTables.size,
+    migrationCreatedTableColumns,
     migrationAddedColumns: addedColumns.length,
+    migrationColumns: migrationCreatedTableColumns + addedColumns.length,
     migrationIndexes: migrationIndexes.length,
     migrationConstraints: migrationConstraints.length,
     migrationChecks: knownChecks.length,
-    verifyIndexesExpected: verifyIndexes.length,
-    verifyChecksExpected: verifyChecks?.length ?? null,
+    verifyIndexesExpected: Number.isNaN(expectedIndexCount) ? null : expectedIndexCount,
+    verifyChecksExpected: Number.isNaN(expectedCheckCount) ? null : expectedCheckCount,
     runbookIndexesExpected: runbookIndexMatch ? Number(runbookIndexMatch[1]) : null,
     runbookChecksExpected: runbookCheckMatch ? Number(runbookCheckMatch[1]) : null,
   }
@@ -266,9 +384,20 @@ export function analyzeM2Static(input: M2Inputs): M2StaticReport {
       migrationMissingFromRollback: sorted([...migrationObjects].filter((object) => !rollbackObjects.has(object))),
       rollbackMissingFromMigration: sorted([...rollbackObjects].filter((object) => !migrationObjects.has(object))),
     },
+    migrationAddedColumnsByTable: [...new Set(addedColumns.map(({ table }) => table).filter((table): table is string => Boolean(table)))]
+      .sort((a, b) => a.localeCompare(b))
+      .map((table) => ({
+        table,
+        columns: addedColumns.filter((column) => column.table === table).map(({ key }) => key.slice(table.length + 1)),
+      })),
     expectedCountsAgree: {
-      verifyIndexes: counts.verifyIndexesExpected === counts.migrationIndexes,
+      verifyIndexes: counts.verifyIndexesExpected === counts.migrationIndexes && verifyIndexes.length === counts.migrationIndexes,
       runbook: counts.runbookIndexesExpected === counts.migrationIndexes && counts.runbookChecksExpected === counts.migrationChecks,
+      verifyChecks: counts.verifyChecksExpected === counts.migrationChecks &&
+        !Number.isNaN(expectedCheckCount) &&
+        verifyChecks?.length === counts.migrationChecks &&
+        migrationCheckSetMissingFromVerify.length === 0 &&
+        verifyCheckSetMissingFromMigration.length === 0,
     },
     schemaDrift: {
       columns: sorted(missingColumns),
@@ -279,6 +408,8 @@ export function analyzeM2Static(input: M2Inputs): M2StaticReport {
     },
     verifyIndexesMissingFromMigration: verifyIndexSetMissingFromMigration,
     migrationIndexesMissingFromVerify: migrationIndexSetMissingFromVerify,
+    verifyChecksMissingFromMigration: verifyCheckSetMissingFromMigration,
+    migrationChecksMissingFromVerify: migrationCheckSetMissingFromVerify,
   }
 }
 
@@ -298,14 +429,20 @@ function printReport(report: M2StaticReport): void {
   console.log('M2 static schema-to-SQL check (no database connection)')
   console.log(`Prisma models: ${counts.prismaModels}`)
   console.log(`Migration CREATE TABLE: ${counts.migrationTables}`)
+  console.log(`Migration CREATE TABLE columns: ${counts.migrationCreatedTableColumns}`)
   console.log(`Migration ADD COLUMN: ${counts.migrationAddedColumns}`)
+  console.log(`Migration columns total: ${counts.migrationColumns}`)
   console.log(`Migration CREATE INDEX: ${counts.migrationIndexes}`)
   console.log(`Migration named constraints: ${counts.migrationConstraints}`)
   console.log(`Migration CHECK constraints (not modeled by Prisma): ${counts.migrationChecks}`)
-  console.log(`verify-m2.sql expected index names: ${counts.verifyIndexesExpected}`)
-  console.log(`verify-m2.sql CHECK selection: ${counts.verifyChecksExpected === null ? 'all public CHECK constraints (not a fixed count)' : `${counts.verifyChecksExpected} named constraints`}`)
+  console.log('Migration ADD COLUMN by table:')
+  for (const { table, columns } of report.migrationAddedColumnsByTable) {
+    console.log(`  ${table} (${columns.length}): ${columns.join(', ')}`)
+  }
+  console.log(`verify-m2.sql expected index names: ${counts.verifyIndexesExpected ?? 'not stated'}`)
+  console.log(`verify-m2.sql expected CHECK constraints: ${counts.verifyChecksExpected ?? 'not stated'}`)
   console.log(`Runbook expected indexes / CHECK constraints: ${counts.runbookIndexesExpected ?? 'not stated'} / ${counts.runbookChecksExpected ?? 'not stated'}`)
-  console.log(`Expected index / runbook count agreement: ${report.expectedCountsAgree.verifyIndexes ? 'pass' : 'FAIL'} / ${report.expectedCountsAgree.runbook ? 'pass' : 'FAIL'}`)
+  console.log(`Expected index / CHECK / runbook count agreement: ${report.expectedCountsAgree.verifyIndexes ? 'pass' : 'FAIL'} / ${report.expectedCountsAgree.verifyChecks ? 'pass' : 'FAIL'} / ${report.expectedCountsAgree.runbook ? 'pass' : 'FAIL'}`)
   console.log(`Migration objects missing from rollback: ${rollbackDifferences.migrationMissingFromRollback.length ? rollbackDifferences.migrationMissingFromRollback.join(', ') : 'none'}`)
   console.log(`Rollback objects missing from migration: ${rollbackDifferences.rollbackMissingFromMigration.length ? rollbackDifferences.rollbackMissingFromMigration.join(', ') : 'none'}`)
   console.log(`Migration columns not declared in Prisma: ${schemaDrift.columns.length ? schemaDrift.columns.join(', ') : 'none'}`)
@@ -314,19 +451,28 @@ function printReport(report: M2StaticReport): void {
   console.log(`Known non-modeled CHECK constraints (${schemaDrift.knownChecks.length}): ${schemaDrift.knownChecks.join(', ')}`)
   console.log(`Known non-modeled partial indexes (${schemaDrift.knownPartialIndexes.length}): ${schemaDrift.knownPartialIndexes.join(', ')}`)
   console.log(`Index inventory disagreement with verify-m2.sql: ${report.verifyIndexesMissingFromMigration.length + report.migrationIndexesMissingFromVerify.length ? [...report.verifyIndexesMissingFromMigration, ...report.migrationIndexesMissingFromVerify].join(', ') : 'none'}`)
+  console.log(`CHECK inventory disagreement with verify-m2.sql: ${report.verifyChecksMissingFromMigration.length + report.migrationChecksMissingFromVerify.length ? [...report.verifyChecksMissingFromMigration, ...report.migrationChecksMissingFromVerify].join(', ') : 'none'}`)
 
   const drift = schemaDrift.columns.length + schemaDrift.indexes.length + schemaDrift.constraints.length
   const rollbackDrift = rollbackDifferences.migrationMissingFromRollback.length + rollbackDifferences.rollbackMissingFromMigration.length
-  if (
-    drift > 0 ||
-    rollbackDrift > 0 ||
-    !report.expectedCountsAgree.verifyIndexes ||
-    !report.expectedCountsAgree.runbook ||
-    report.verifyIndexesMissingFromMigration.length > 0 ||
-    report.migrationIndexesMissingFromVerify.length > 0
-  ) {
+  if (drift > 0 || rollbackDrift > 0 || hasM2StaticFailures(report)) {
     process.exitCode = 1
   }
+}
+
+export function hasM2StaticFailures(report: M2StaticReport): boolean {
+  return report.schemaDrift.columns.length > 0 ||
+    report.schemaDrift.indexes.length > 0 ||
+    report.schemaDrift.constraints.length > 0 ||
+    !report.expectedCountsAgree.verifyIndexes ||
+    !report.expectedCountsAgree.verifyChecks ||
+    !report.expectedCountsAgree.runbook ||
+    report.verifyIndexesMissingFromMigration.length > 0 ||
+    report.migrationIndexesMissingFromVerify.length > 0 ||
+    report.verifyChecksMissingFromMigration.length > 0 ||
+    report.migrationChecksMissingFromVerify.length > 0 ||
+    report.rollbackDifferences.migrationMissingFromRollback.length > 0 ||
+    report.rollbackDifferences.rollbackMissingFromMigration.length > 0
 }
 
 if (process.argv[1]?.replace(/\\/g, '/').endsWith('/scripts/check-m2-static.ts')) {

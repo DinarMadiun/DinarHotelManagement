@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { analyzeM2Static } from '../check-m2-static'
+import { analyzeM2Static, hasM2StaticFailures } from '../check-m2-static'
 
 const fixture = {
   schema: `
@@ -34,7 +34,12 @@ ALTER TABLE "Existing"
   DROP COLUMN IF EXISTS "extra";
 DROP TABLE IF EXISTS "Fresh";
 `,
-  verify: `indexname IN ('Fresh_name_idx')`,
+  verify: `
+\\set expected_m2_index_count 2
+\\set expected_m2_check_count 1
+indexname IN ('Fresh_name_idx', 'Existing_extra_key')
+conname IN ('Existing_extra_check')
+`,
   runbook: `EXPECTED M2 INDEXES: 2\nEXPECTED M2 CHECK CONSTRAINTS: 1`,
 }
 
@@ -45,12 +50,14 @@ describe('analyzeM2Static', () => {
     expect(report.counts).toEqual({
       prismaModels: 2,
       migrationTables: 1,
+      migrationCreatedTableColumns: 2,
       migrationAddedColumns: 1,
+      migrationColumns: 3,
       migrationIndexes: 2,
       migrationConstraints: 2,
       migrationChecks: 1,
-      verifyIndexesExpected: 1,
-      verifyChecksExpected: null,
+      verifyIndexesExpected: 2,
+      verifyChecksExpected: 1,
       runbookIndexesExpected: 2,
       runbookChecksExpected: 1,
     })
@@ -58,9 +65,13 @@ describe('analyzeM2Static', () => {
       migrationMissingFromRollback: [],
       rollbackMissingFromMigration: [],
     })
+    expect(report.migrationAddedColumnsByTable).toEqual([
+      { table: 'Existing', columns: ['extra'] },
+    ])
     expect(report.expectedCountsAgree).toEqual({
-      verifyIndexes: false,
+      verifyIndexes: true,
       runbook: true,
+      verifyChecks: true,
     })
     expect(report.schemaDrift).toEqual({
       columns: [],
@@ -69,6 +80,54 @@ describe('analyzeM2Static', () => {
       knownChecks: ['Existing_extra_check'],
       knownPartialIndexes: ['Existing_extra_key'],
     })
+    expect(report.migrationIndexesMissingFromVerify).toEqual([])
+    expect(report.migrationChecksMissingFromVerify).toEqual([])
+    expect(hasM2StaticFailures(report)).toBe(false)
+  })
+
+  it('fails when an added column is not dropped by the rollback', () => {
+    const report = analyzeM2Static({
+      ...fixture,
+      rollback: fixture.rollback.replace('  DROP COLUMN IF EXISTS "extra";\n', ''),
+    })
+
+    expect(report.rollbackDifferences.migrationMissingFromRollback).toContain('column:Existing.extra')
+    expect(hasM2StaticFailures(report)).toBe(true)
+  })
+
+  it('fails when a migration index is absent from verify-m2.sql', () => {
+    const report = analyzeM2Static({
+      ...fixture,
+      verify: fixture.verify.replace(", 'Existing_extra_key'", ''),
+    })
+
+    expect(report.expectedCountsAgree.verifyIndexes).toBe(false)
     expect(report.migrationIndexesMissingFromVerify).toEqual(['Existing_extra_key'])
+    expect(hasM2StaticFailures(report)).toBe(true)
+  })
+
+  it('fails when expected-count constants are missing from verify-m2.sql', () => {
+    const report = analyzeM2Static({
+      ...fixture,
+      verify: fixture.verify
+        .replace('\\set expected_m2_index_count 2\n', '')
+        .replace('\\set expected_m2_check_count 1\n', ''),
+    })
+
+    expect(report.counts.verifyIndexesExpected).toBeNull()
+    expect(report.counts.verifyChecksExpected).toBeNull()
+    expect(report.expectedCountsAgree.verifyIndexes).toBe(false)
+    expect(report.expectedCountsAgree.verifyChecks).toBe(false)
+    expect(hasM2StaticFailures(report)).toBe(true)
+  })
+
+  it('does not let an object mentioned only in a rollback comment satisfy rollback parity', () => {
+    const rollback = fixture.rollback
+      .replace('  DROP COLUMN IF EXISTS "extra";\n', '')
+      .replace('DROP TABLE IF EXISTS "Fresh";', '-- DROP COLUMN IF EXISTS "extra";\nDROP TABLE IF EXISTS "Fresh";')
+    const report = analyzeM2Static({ ...fixture, rollback })
+
+    expect(report.rollbackDifferences.migrationMissingFromRollback).toContain('column:Existing.extra')
+    expect(hasM2StaticFailures(report)).toBe(true)
   })
 })
