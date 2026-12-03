@@ -4,8 +4,9 @@ Status: **Files only. Do not execute against any database until the operator exp
 
 > [!IMPORTANT]
 > - Use a **fresh PowerShell session**. Set variables manually; **do not load `.env.vercel`**.
+> - This branch's M0 login code requires the M2 schema (`User.mustChangePassword`). **M0 as implemented on this branch is no longer deployable without the M2 migration. Never deploy this branch against the old/pre-M2 database.** If an M0-only release is needed first, deploy the earlier M0 artifact that does not select this column.
 > - `psql` must be installed and available on `PATH` for actual SQL applies below (or use an equivalent guarded `docker exec` workflow); `-DryRun` and the offline guard tests do not invoke it.
-> - Every SQL file that can write data must run through `scripts/m2-apply.ps1` or `scripts/m2b-seed.ps1`; those wrappers check the host, require typed database confirmation for writes, and pass `ON_ERROR_STOP`.
+> - Every raw SQL file, including generated baseline DDL and read-only `verify-m2.sql`, must run through `scripts/m2-apply.ps1`; the M2B production seed uses its own guarded `scripts/m2b-seed.ps1` wrapper. The wrappers check the host, require typed database confirmation, and pass `ON_ERROR_STOP`.
 > - `scripts/m2-apply.ps1` requires `DIRECT_URL` and `DATABASE_URL` to resolve to the same host, port, and database name. It only accepts database names containing `scratch` or `restored`, allows only local hosts by default, and permanently refuses Supabase, Neon, and Vercel hosts even with `-AllowRemote`.
 > - `m2-apply.ps1` rejects libpq target overrides (`PGHOST`, `PGHOSTADDR`, `PGDATABASE`, `PGSERVICE`, `PGSERVICEFILE`) and URL query parameters other than `sslmode` and `connect_timeout`. For a real apply, it passes the password to the `psql` child process through `PGPASSWORD`; the password is not placed on the command line.
 > - **Never run `prisma db push`**: it omits PostgreSQL `CHECK` constraints and partial indexes. Use the reviewed raw SQL workflow only; never run `prisma migrate deploy`.
@@ -48,6 +49,65 @@ Run the offline process-isolated guard tests at any time; they use dummy URLs, i
 .\scripts\test-m2-apply-guards.ps1
 ```
 
+## Dev database build (local-only)
+
+Use only a new, empty local scratch database. This branch's M0 login code requires the M2 schema, so the app must not be booted against the old/pre-M2 database. Set `DATABASE_URL`, `DIRECT_URL`, and `CONFIRM_DB_HOST` as described in §1; run `-DryRun` and verify the printed host/database before applying anything.
+
+Windows PowerShell's `>` redirection writes UTF-16, which can make Prisma-generated SQL unreadable to `psql`. Use `Out-File -Encoding ascii` for the checked-in ASCII master schema and generated SQL. All raw SQL files—including the baseline, migration, and read-only verification script—must go through `m2-apply.ps1`; do not call `psql` directly.
+
+1. Generate baseline DDL from the `master` schema and apply it through the wrapper:
+
+   ```powershell
+   git -C "D:\Sistem Manajemen Hotel\hotel-app" show master:prisma/schema.prisma |
+     Out-File -FilePath "$env:TEMP\master.schema.prisma" -Encoding ascii
+
+   pnpm --dir "D:\Sistem Manajemen Hotel\hotel-app" exec prisma migrate diff `
+     --from-empty `
+     --to-schema-datamodel "$env:TEMP\master.schema.prisma" `
+     --script |
+     Out-File -FilePath "$env:TEMP\baseline_master.sql" -Encoding ascii
+
+   .\scripts\m2-apply.ps1 -SqlFile "$env:TEMP\baseline_master.sql"
+   ```
+
+2. Apply the M2 migration once, through the same wrapper:
+
+   ```powershell
+   .\scripts\m2-apply.ps1 `
+     -SqlFile "D:\Sistem Manajemen Hotel\hotel-app\prisma\migrations\20261129000000_hotel_dinar_m2\migration.sql"
+   ```
+
+3. Run the local development seed, not the M2B production seed:
+
+   ```powershell
+   pnpm --dir "D:\Sistem Manajemen Hotel\hotel-app" exec tsx prisma/seed.ts
+   ```
+
+   `prisma/seed.ts` statically type-checks against the current M2 Prisma client and its upsert fields exist in the schema. `User.mustChangePassword` is omitted intentionally because the M2 field has `@default(false)`. The seed creates development/demo accounts and master data; use it only in a disposable local database, never in production.
+
+4. Run `verify-m2.sql` through the wrapper. `m2-apply.ps1` supplies `confirm_db_host` from the validated target and enables `ON_ERROR_STOP`:
+
+   ```powershell
+   .\scripts\m2-apply.ps1 `
+     -SqlFile "D:\Sistem Manajemen Hotel\hotel-app\scripts\verify-m2.sql"
+   ```
+
+5. Boot the app against that same scratch database and smoke-test login/password change, dashboard, and room list:
+
+   ```powershell
+   pnpm --dir "D:\Sistem Manajemen Hotel\hotel-app" dev
+   ```
+
+   This is a local-only rehearsal. It does not complete the production Phase A gate or authorize deployment.
+
+Application/Prisma environment variable names (the `.env.example` template contains names only):
+
+- Required for the current app/schema: `DATABASE_URL`, `NEXTAUTH_SECRET`, `ENCRYPTION_KEY`.
+- Required for Prisma direct operations and guarded database scripts: `DIRECT_URL`.
+- Required when the unknown-username HMAC login path is enabled: `LOGIN_ATTEMPT_HMAC_SECRET`.
+- Optional: `SEED_DEFAULT_PASSWORD_HASH` (override for the known seed-password detector); `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, and `SUPABASE_PUBLISHABLE_KEY` (only for Supabase storage/client operations).
+- `CONFIRM_DB_HOST` is an operator-only guard variable, not an app secret. Do not print it or any connection URL when reporting rehearsal results.
+
 ## 2. Phase A — Fresh Build Rehearsal (Required for Option B)
 
 Run this on an **empty scratch database**. This rehearsal covers the master baseline DDL, `migration.sql`, the M2B production seed, `verify-m2.sql`, app boot, and a smoke test. The seed apply step remains blocked until the owner confirms the room mapping.
@@ -68,11 +128,13 @@ The 32 `ADD COLUMN` clauses by table are: `DailyClose` 6 (`calcVersion`, `cutOff
 2. Generate and apply the master baseline DDL through the guarded wrapper:
 
    ```powershell
-   git -C "D:\Sistem Manajemen Hotel\hotel-app" show master:prisma/schema.prisma > "$env:TEMP\master.schema.prisma"
+   git -C "D:\Sistem Manajemen Hotel\hotel-app" show master:prisma/schema.prisma |
+     Out-File -FilePath "$env:TEMP\master.schema.prisma" -Encoding ascii
    pnpm --dir "D:\Sistem Manajemen Hotel\hotel-app" exec prisma migrate diff `
      --from-empty `
      --to-schema-datamodel "$env:TEMP\master.schema.prisma" `
-     --script > "$env:TEMP\baseline_master.sql"
+     --script |
+     Out-File -FilePath "$env:TEMP\baseline_master.sql" -Encoding ascii
    .\scripts\m2-apply.ps1 -SqlFile "$env:TEMP\baseline_master.sql"
    ```
 
@@ -100,8 +162,8 @@ The 32 `ADD COLUMN` clauses by table are: `DailyClose` 6 (`calcVersion`, `cutOff
 5. Run the read-only verification script. Its host guard requires `-v confirm_db_host` and an exact match to psql's connected host. It asserts the expected 17 named M2 indexes and 24 named M2 CHECK constraints, then lists their definitions. The host-guarded query verifies database state and does not modify it:
 
    ```powershell
-   psql "$env:DIRECT_URL" -v ON_ERROR_STOP=1 -v confirm_db_host="$env:CONFIRM_DB_HOST" `
-     -f "D:\Sistem Manajemen Hotel\hotel-app\scripts\verify-m2.sql"
+   .\scripts\m2-apply.ps1 `
+     -SqlFile "D:\Sistem Manajemen Hotel\hotel-app\scripts\verify-m2.sql"
    ```
 
    Host-guard section from `scripts/verify-m2.sql`:

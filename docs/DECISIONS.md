@@ -112,7 +112,7 @@ This document records the authoritative **Consolidated Work Order**, M2 review r
 
 ## 7. Mandatory Go-Live Checklist (`D` — Real Data Gate)
 
-**Zero real guest or financial data may be entered or imported into production until ALL seven gates below pass:**
+**Zero real guest or financial data may be entered or imported into production until ALL eight gates below pass:**
 
 - [ ] **(i) Milestones `M0`–`M7` Accepted & Green:** Full tests, lint on touched files, and production build green.
 - [ ] **(ii) Offline Real-Excel Dry-Run Reconciliation (`Diff = 0`):** Tested on an offline restored/staging DB copy; per-day & per-month totals by method reconcile with **difference = `Rp 0`**.
@@ -121,6 +121,7 @@ This document records the authoritative **Consolidated Work Order**, M2 review r
 - [ ] **(v) Deployment Network Restriction & Private Repository:** GitHub repo switched to **Private** (Vercel Git integration re-checked) AND access restricted to the hotel PC (Local Hosting on Hotel PC vs. Cloud Hosting behind Cloudflare Zero Trust / Vercel Protection).
 - [ ] **(vi) Production Secrets & Account Hygiene Verified:** Fresh `NEXTAUTH_SECRET`, `ENCRYPTION_KEY`, and `LOGIN_ATTEMPT_HMAC_SECRET` set in deployment env; new accounts created with `scripts/create-admin-account.ts --apply` and forced password change; no seed accounts or demo data.
 - [ ] **(vii) Hotel Tax (`PBJT`) Confirmed:** Written confirmation from accountant / Bapenda Madiun.
+- [ ] **(viii) M2-Compatible Release Target Verified:** Never deploy this branch against the pre-M2 database; confirm whether preview deployments of this branch exist and record which database they use. Verify deployment commit and target without displaying environment values.
 
 *After all 7 gates pass: import the final Excel archive once (`diff = 0`), keep the Excel file as a **read-only archive**, and begin live operations. The old dummy database is not wiped into the new database.*
 
@@ -140,6 +141,8 @@ The client chose **Option B — a fresh production database**. The hosting locat
 ## 9. CUTOVER
 
 1. Set the **new** `DATABASE_URL` and `DIRECT_URL`, `NEXTAUTH_SECRET`, `ENCRYPTION_KEY`, and `LOGIN_ATTEMPT_HMAC_SECRET` in the deployment environment for the new database.
-2. Release M0 and the new application code **only against the new database**; verify app startup and smoke tests there before allowing live use.
-3. Keep the old deployment protected or disabled while cutover is in progress.
-4. After go-live, remove the old database and the old Vercel environment variables. Do not point the new deployment at the old database at any point.
+2. Build the new database from the master baseline and M2 migration through the guarded wrapper; run `verify-m2.sql` and complete the Phase A rehearsal before deploying application code.
+3. **M0 as implemented on this branch is no longer deployable without the M2 migration.** The login route selects `User.mustChangePassword`; deploying this branch against the pre-M2 database causes Prisma P2022. If an M0-only release is needed before M2, deploy the earlier M0 artifact that does not require the M2 schema.
+4. Apply the M2B production seed only after owner confirmation of the room mapping, then release this branch **only against the new M2 database**; verify app startup and smoke tests there before allowing live use. Do not deploy this branch to the old database or a preview target still using it.
+5. Keep the old deployment protected or disabled while cutover is in progress.
+6. After go-live, remove the old database and the old Vercel environment variables. Do not point the new deployment at the old database at any point.

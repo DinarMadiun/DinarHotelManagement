@@ -44,6 +44,7 @@ $arguments = @(
   '--dbname', $target.CredentialFreeUrl,
   '--username', $target.Username,
   '--set=ON_ERROR_STOP=1',
+  "--set=confirm_db_host=$($target.Host)",
   '--file', $resolvedSqlFile
 )
 
