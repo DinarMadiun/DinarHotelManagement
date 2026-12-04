@@ -1,3 +1,13 @@
+import { getWibBusinessDate } from './wib-time'
+
+export const SETORAN_RUMUS_MODES = [
+  'TUNAI_MIN_TUNAI_EXPENSE',
+  'TUNAI_MIN_CASH_AND_PETTY_EXPENSE',
+  'TUNAI_GROSS',
+] as const
+
+export type SetoranRumusMode = (typeof SETORAN_RUMUS_MODES)[number]
+
 export interface CashBasisPayment {
   metode: string
   nominal: number
@@ -7,6 +17,15 @@ export interface CashBasisPayment {
 export interface CashBasisExpense {
   nominal: number
   statusApproval: string
+  metodeBayar?: string
+}
+
+export interface DatedCashBasisPayment extends CashBasisPayment {
+  tanggal: Date
+}
+
+export interface DatedCashBasisExpense extends CashBasisExpense {
+  tanggal: Date
 }
 
 export interface CashBasisSummary {
@@ -67,6 +86,43 @@ export function calculateCashBasisSummary(
   }
 }
 
+export function bucketCashBasisByWibDay(
+  payments: readonly DatedCashBasisPayment[],
+  expenses: readonly DatedCashBasisExpense[],
+  cutOffHariBisnis = '00:00'
+): Record<string, CashBasisSummary> {
+  const byDay = new Map<
+    string,
+    { payments: DatedCashBasisPayment[]; expenses: DatedCashBasisExpense[] }
+  >()
+
+  const getBucket = (dayKey: string) => {
+    let entry = byDay.get(dayKey)
+    if (!entry) {
+      entry = { payments: [], expenses: [] }
+      byDay.set(dayKey, entry)
+    }
+    return entry
+  }
+
+  for (const payment of payments) {
+    const dayKey = getWibBusinessDate(payment.tanggal, cutOffHariBisnis)
+    getBucket(dayKey).payments.push(payment)
+  }
+
+  for (const expense of expenses) {
+    const dayKey = getWibBusinessDate(expense.tanggal, cutOffHariBisnis)
+    getBucket(dayKey).expenses.push(expense)
+  }
+
+  const result: Record<string, CashBasisSummary> = {}
+  for (const dayKey of Array.from(byDay.keys()).sort()) {
+    const entry = byDay.get(dayKey)!
+    result[dayKey] = calculateCashBasisSummary(entry.payments, entry.expenses)
+  }
+  return result
+}
+
 export function calculateExpectedCash(
   openingBalance: number,
   tunaiReceipts: number,
@@ -78,6 +134,30 @@ export function calculateExpectedCash(
       wholeRupiah(tunaiExpenses, 'Cash expenses'),
     'Expected cash'
   )
+}
+
+export function calculateExpectedCashForMode(params: {
+  mode: string
+  openingBalance: number
+  tunaiReceipts: number
+  tunaiExpenses: number
+  pettyCashExpenses?: number
+}): number {
+  const opening = wholeRupiah(params.openingBalance, 'Opening cash')
+  const tunaiIn = wholeRupiah(params.tunaiReceipts, 'Cash receipts')
+  const tunaiOut = wholeRupiah(params.tunaiExpenses, 'Cash expenses')
+  const pettyOut = wholeRupiah(params.pettyCashExpenses ?? 0, 'Petty cash expenses')
+
+  switch (params.mode) {
+    case 'TUNAI_MIN_TUNAI_EXPENSE':
+      return safeWholeRupiah(opening + tunaiIn - tunaiOut, 'Expected cash')
+    case 'TUNAI_MIN_CASH_AND_PETTY_EXPENSE':
+      return safeWholeRupiah(opening + tunaiIn - tunaiOut - pettyOut, 'Expected cash')
+    case 'TUNAI_GROSS':
+      return safeWholeRupiah(opening + tunaiIn, 'Expected cash')
+    default:
+      throw new Error(`Unsupported setoran formula: ${params.mode}`)
+  }
 }
 
 export function calculateCashVariance(

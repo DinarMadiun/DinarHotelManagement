@@ -47,7 +47,7 @@ export async function GET(request: NextRequest) {
 
   await createAuditLog({
     userId: auth.user.id,
-    aksi: 'CREATE',
+    aksi: 'EXPORT',
     entitas: 'ReportExport',
     keterangan: 'Ekspor laporan bulanan',
     dataAfter: { jenis: 'MONTHLY' },

@@ -46,18 +46,21 @@ interface HistoryItem {
   id: string
   tanggalBisnis: string
   status: string
+  calcVersion?: string
   okupansi: number
   pendapatanKamar: number
   pendapatanLain: number
   totalBiaya: number
   labaOperasional: number
+  uangMasuk: number
+  uangKeluar: number
   labaKas: number
   closedBy: { nama: string } | null
 }
 
 export default function TutupHariPage() {
   const { unlocked: financialUnlocked } = useFinancialKey()
-  const [tanggal, setTanggal] = useState(new Date().toISOString().slice(0, 10))
+  const [tanggal, setTanggal] = useState('')
   const [preview, setPreview] = useState<PreviewData | null>(null)
   const [pendingCheckOuts, setPendingCheckOuts] = useState<PendingCheckout[]>([])
   const [history, setHistory] = useState<HistoryItem[]>([])
@@ -73,9 +76,14 @@ export default function TutupHariPage() {
 
   const loadData = useCallback(async (tgl: string, showLoading = true) => {
     if (showLoading) setLoading(true)
-    const res = await fetch(`/api/tutup-hari?tanggal=${tgl}`)
+    const res = await fetch(
+      tgl ? `/api/tutup-hari?tanggal=${encodeURIComponent(tgl)}` : '/api/tutup-hari'
+    )
     if (res.ok) {
       const data = await res.json()
+      if (!tgl && typeof data.tanggal === 'string') {
+        setTanggal(data.tanggal)
+      }
       if (!financialUnlocked && typeof data.tanggal === 'string') {
         setTanggal(data.tanggal)
       }
@@ -391,17 +399,22 @@ export default function TutupHariPage() {
                 <p className="text-lg font-bold">{preview.kamarTerjual} / {preview.kamarTersedia} ({formatPersen(preview.okupansi)})</p>
               </div>
               <div className="p-3 bg-slate-50 rounded-lg">
-                <p className="text-xs text-slate-500">Pendapatan Bersih</p>
-                <p className="text-lg font-bold text-slate-900">{formatRupiah(preview.totalPendapatan)}</p>
+                <p className="text-xs text-slate-500">Uang Masuk (Tunai / Transfer / RedDoorz)</p>
+                <p className="text-lg font-bold text-slate-900">{formatRupiah(Math.round(preview.uangMasuk))}</p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  T: {formatRupiah(Math.round(preview.uangMasukByMethod?.TUNAI ?? 0))} · Trf:{' '}
+                  {formatRupiah(Math.round(preview.uangMasukByMethod?.TRANSFER ?? 0))} · RD:{' '}
+                  {formatRupiah(Math.round(preview.uangMasukByMethod?.REDDOORZ ?? 0))}
+                </p>
               </div>
               <div className="p-3 bg-slate-50 rounded-lg">
-                <p className="text-xs text-slate-500">Total Biaya (Opex + Alokasi + OTA)</p>
-                <p className="text-lg font-bold text-red-600">{formatRupiah(preview.totalBiaya)}</p>
+                <p className="text-xs text-slate-500">Pengeluaran Kas</p>
+                <p className="text-lg font-bold text-red-600">{formatRupiah(Math.round(preview.uangKeluar))}</p>
               </div>
               <div className="p-3 bg-emerald-50 rounded-lg">
-                <p className="text-xs text-emerald-700">Laba Operasional / Laba Kas</p>
-                <p className="text-base font-bold text-emerald-700">
-                  {formatRupiah(preview.labaOperasional)} / {formatRupiah(preview.labaKas)}
+                <p className="text-xs text-emerald-700">Laba Kas</p>
+                <p className="text-lg font-bold text-emerald-700">
+                  {formatRupiah(Math.round(preview.labaKas))}
                 </p>
               </div>
             </div>
@@ -488,17 +501,18 @@ export default function TutupHariPage() {
                   <tr>
                     <th className="py-3 px-4">Tanggal Bisnis</th>
                     <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4">Versi</th>
                     <th className="py-3 px-4">Okupansi</th>
-                    <th className="py-3 px-4 text-right">Pendapatan</th>
-                    <th className="py-3 px-4 text-right">Biaya</th>
-                    <th className="py-3 px-4 text-right">Laba Ops</th>
+                    <th className="py-3 px-4 text-right">Uang Masuk</th>
+                    <th className="py-3 px-4 text-right">Pengeluaran</th>
+                    <th className="py-3 px-4 text-right">Laba Kas</th>
                     <th className="py-3 px-4">Ditutup Oleh</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {history.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-6 text-center text-slate-500">Belum ada riwayat tutup hari.</td>
+                      <td colSpan={8} className="py-6 text-center text-slate-500">Belum ada riwayat tutup hari.</td>
                     </tr>
                   ) : (
                     history.map((h) => (
@@ -511,10 +525,11 @@ export default function TutupHariPage() {
                             {h.status}
                           </span>
                         </td>
+                        <td className="py-2.5 px-4 font-mono text-[11px] text-slate-500">{h.calcVersion || 'WIB_CASH_V2'}</td>
                         <td className="py-2.5 px-4">{formatPersen(h.okupansi)}</td>
-                        <td className="py-2.5 px-4 text-right">{formatRupiah(h.pendapatanKamar + h.pendapatanLain)}</td>
-                        <td className="py-2.5 px-4 text-right">{formatRupiah(h.totalBiaya)}</td>
-                        <td className="py-2.5 px-4 text-right font-semibold text-emerald-700">{formatRupiah(h.labaOperasional)}</td>
+                        <td className="py-2.5 px-4 text-right">{formatRupiah(Math.round(h.uangMasuk))}</td>
+                        <td className="py-2.5 px-4 text-right">{formatRupiah(Math.round(h.uangKeluar))}</td>
+                        <td className="py-2.5 px-4 text-right font-semibold text-emerald-700">{formatRupiah(Math.round(h.labaKas))}</td>
                         <td className="py-2.5 px-4 text-slate-600">{h.closedBy?.nama || '-'}</td>
                       </tr>
                     ))

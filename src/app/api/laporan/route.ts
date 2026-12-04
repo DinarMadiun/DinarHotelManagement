@@ -15,23 +15,32 @@ import {
   DailyMetrics,
   getDayBounds,
   getMonthBounds,
-  getTodayWIB,
   isValidDateStr,
   isValidMonthStr,
 } from '@/lib/daily-metrics'
+import {
+  getTodayWibBusinessDate,
+  getUtcDateKey,
+  getWibBusinessDayBounds,
+} from '@/lib/wib-time'
 
 async function getFlashForDate(
-  dateStr: string
-): Promise<DailyMetrics & { isClosed: boolean }> {
-  const { dayStart } = getDayBounds(dateStr)
+  dateStr: string,
+  cutOffHariBisnis = '00:00'
+): Promise<DailyMetrics & { isClosed: boolean; calcVersion?: string; cutOffJam?: string }> {
+  const dateKey = getUtcDateKey(dateStr)
   const closed = await prisma.dailyClose.findUnique({
-    where: { tanggalBisnis: dayStart },
+    where: { tanggalBisnis: dateKey },
   })
 
   if (closed && closed.status === 'CLOSED') {
     const totalPendapatan = Math.round(
       closed.pendapatanKamar + closed.pendapatanLain
     )
+    const methodWindow =
+      closed.calcVersion === 'LEGACY_UTC_V1'
+        ? { isLegacyUtc: true }
+        : { cutOffJam: closed.cutOffJam ?? cutOffHariBisnis }
     return {
       tanggal: dateStr,
       kamarTersedia: closed.kamarTersedia,
@@ -39,31 +48,41 @@ async function getFlashForDate(
       okupansi: closed.okupansi,
       adr: closed.adr,
       revpar: closed.revpar,
-      pendapatanKamar: closed.pendapatanKamar,
-      pendapatanLain: closed.pendapatanLain,
+      pendapatanKamar: Math.round(closed.pendapatanKamar),
+      pendapatanLain: Math.round(closed.pendapatanLain),
       totalPendapatan,
-      totalPajak: closed.totalPajak,
-      totalServiceCharge: closed.totalServiceCharge,
-      biayaOperasional: closed.biayaOperasional,
-      biayaAlokasi: closed.biayaAlokasi,
-      komisiOta: closed.komisiOta,
-      totalBiaya: closed.totalBiaya,
-      labaOperasional: closed.labaOperasional,
-      labaKas: closed.labaKas,
-      uangMasuk: closed.uangMasuk,
-      uangMasukByMethod: await getMoneyReceivedByMethod(dateStr),
-      uangKeluar: closed.uangKeluar,
-      posisiKas: closed.posisiKas,
+      totalPajak: Math.round(closed.totalPajak),
+      totalServiceCharge: Math.round(closed.totalServiceCharge),
+      biayaOperasional: Math.round(closed.biayaOperasional),
+      biayaAlokasi: Math.round(closed.biayaAlokasi),
+      komisiOta: Math.round(closed.komisiOta),
+      totalBiaya: Math.round(closed.totalBiaya),
+      labaOperasional: Math.round(closed.labaOperasional),
+      labaKas: Math.round(closed.labaKas),
+      uangMasuk: Math.round(closed.uangMasuk),
+      uangMasukByMethod: await getMoneyReceivedByMethod(dateStr, methodWindow),
+      uangKeluar: Math.round(closed.uangKeluar),
+      posisiKas: Math.round(closed.posisiKas),
       isClosed: true,
+      calcVersion: closed.calcVersion,
+      cutOffJam: closed.cutOffJam ?? cutOffHariBisnis,
     }
   }
 
   const live = await computeDailyMetrics(dateStr)
-  return { ...live, isClosed: false }
+  return { ...live, isClosed: false, calcVersion: 'WIB_CASH_V2', cutOffJam: cutOffHariBisnis }
 }
 
-async function getMoneyReceivedByMethod(dateStr: string): Promise<Record<string, number>> {
-  const { dayStart, dayEnd } = getDayBounds(dateStr)
+async function getMoneyReceivedByMethod(
+  dateStr: string,
+  options: { isLegacyUtc?: boolean; cutOffJam?: string } = {}
+): Promise<Record<string, number>> {
+  const { dayStart, dayEnd } = options.isLegacyUtc
+    ? {
+        dayStart: new Date(`${dateStr}T00:00:00.000Z`),
+        dayEnd: new Date(`${dateStr}T23:59:59.999Z`),
+      }
+    : getDayBounds(dateStr, options.cutOffJam ?? '00:00')
   const payments = await prisma.payment.findMany({
     where: {
       isVoid: false,
@@ -94,6 +113,12 @@ export async function GET(request: NextRequest) {
   if (auth.error) return auth.error
 
   try {
+    const property = await prisma.property.findFirst({
+      select: { cutOffHariBisnis: true },
+    })
+    const cutOffHariBisnis = property?.cutOffHariBisnis ?? '00:00'
+    const defaultTanggal = getTodayWibBusinessDate(cutOffHariBisnis)
+
     const { searchParams } = new URL(request.url)
     const unlocked = await isFinancialUnlocked(
       auth.user,
@@ -101,7 +126,7 @@ export async function GET(request: NextRequest) {
     )
     const canViewProfit = unlocked
     const tanggal = (
-      unlocked ? searchParams.get('tanggal') || getTodayWIB() : getTodayWIB()
+      unlocked ? searchParams.get('tanggal') || defaultTanggal : defaultTanggal
     ).slice(0, 10)
     if (!isValidDateStr(tanggal)) {
       return NextResponse.json(
@@ -128,8 +153,10 @@ export async function GET(request: NextRequest) {
     const periodEndStr = tanggal.startsWith(bulan) ? tanggal : monthEndStr
     const yearStartStr = `${bulan.slice(0, 4)}-01-01`
 
-    const { dayStart: monthStart } = getDayBounds(monthStartStr)
-    const { dayEnd: monthEnd } = getDayBounds(monthEndStr)
+    const { dayStart: monthStart } = getDayBounds(monthStartStr, cutOffHariBisnis)
+    const { dayEnd: monthEnd } = getDayBounds(monthEndStr, cutOffHariBisnis)
+    const { dayStart: monthNightStart } = getWibBusinessDayBounds(monthStartStr, '00:00')
+    const { dayEnd: monthNightEnd } = getWibBusinessDayBounds(monthEndStr, '00:00')
 
     const [
       dailyFlash,
@@ -140,8 +167,8 @@ export async function GET(request: NextRequest) {
       monthlyExpenses,
       monthlyRecurring,
     ] = await Promise.all([
-      getFlashForDate(tanggal),
-      getFlashForDate(yesterdayStr),
+      getFlashForDate(tanggal, cutOffHariBisnis),
+      getFlashForDate(yesterdayStr, cutOffHariBisnis),
       computePeriodMetrics(monthStartStr, periodEndStr),
       computePeriodMetrics(yearStartStr, periodEndStr),
       prisma.folioCharge.findMany({
@@ -176,8 +203,8 @@ export async function GET(request: NextRequest) {
       prisma.recurringExpense.findMany({
         where: {
           aktif: true,
-          periodeAwal: { lte: monthEnd },
-          periodeAkhir: { gte: monthStart },
+          periodeAwal: { lte: monthNightEnd },
+          periodeAkhir: { gte: monthNightStart },
         },
         include: {
           category: {
@@ -191,10 +218,7 @@ export async function GET(request: NextRequest) {
         },
       }),
     ])
-    const dailyFlashWithMethods = {
-      ...dailyFlash,
-      uangMasukByMethod: await getMoneyReceivedByMethod(tanggal),
-    }
+    const dailyFlashWithMethods = dailyFlash
 
     // Revenue by category
     const revMap = new Map<

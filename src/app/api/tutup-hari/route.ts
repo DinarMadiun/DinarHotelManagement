@@ -20,7 +20,16 @@ import {
   getTodayWIB,
   isValidDateStr,
 } from '@/lib/daily-metrics'
-import { calculateCashVariance, calculateExpectedCash } from '@/lib/cash-basis'
+import {
+  getTodayWibBusinessDate,
+  getUtcDateKey,
+  getWibBusinessDayBounds,
+} from '@/lib/wib-time'
+import {
+  calculateCashBasisSummary,
+  calculateCashVariance,
+  calculateExpectedCashForMode,
+} from '@/lib/cash-basis'
 
 const USER_PUBLIC_SELECT = {
   id: true,
@@ -50,11 +59,17 @@ function isValidCashNote(value: unknown): boolean {
   return value == null || value === '' || (typeof value === 'string' && value.length <= 2000)
 }
 
-async function getExpectedCashForDate(dayStart: Date, dayEnd: Date): Promise<number> {
+async function getExpectedCashForDate(
+  dayStart: Date,
+  dayEnd: Date,
+  propertyConfig?: { setoranRumusMode?: string | null; kasAwalSetoran?: number | null } | null
+): Promise<number> {
   const [property, payments, expenses] = await Promise.all([
-    prisma.property.findFirst({
-      select: { setoranRumusMode: true, kasAwalSetoran: true },
-    }),
+    propertyConfig !== undefined
+      ? Promise.resolve(propertyConfig)
+      : prisma.property.findFirst({
+          select: { setoranRumusMode: true, kasAwalSetoran: true },
+        }),
     prisma.payment.findMany({
       where: {
         isVoid: false,
@@ -66,28 +81,60 @@ async function getExpectedCashForDate(dayStart: Date, dayEnd: Date): Promise<num
     prisma.expense.findMany({
       where: {
         statusApproval: 'APPROVED',
-        metodeBayar: 'TUNAI',
+        metodeBayar: { in: ['TUNAI', 'KAS_KECIL'] },
         tanggal: { gte: dayStart, lte: dayEnd },
       },
-      select: { nominal: true },
+      select: { metodeBayar: true, nominal: true },
     }),
   ])
-  if (property && property.setoranRumusMode !== 'TUNAI_MIN_TUNAI_EXPENSE') {
-    throw new Error(`Unsupported setoran formula: ${property.setoranRumusMode}`)
-  }
+
   const tunaiReceipts = payments.reduce(
     (sum, payment) => Math.round(sum + Math.round(payment.nominal)),
     0
   )
-  const tunaiExpenses = expenses.reduce(
-    (sum, expense) => Math.round(sum + Math.round(expense.nominal)),
-    0
-  )
-  return calculateExpectedCash(
-    Math.round(property?.kasAwalSetoran ?? 0),
+  let tunaiExpenses = 0
+  let pettyCashExpenses = 0
+  for (const expense of expenses) {
+    const nominal = Math.round(expense.nominal)
+    if (expense.metodeBayar === 'KAS_KECIL') {
+      pettyCashExpenses = Math.round(pettyCashExpenses + nominal)
+    } else {
+      tunaiExpenses = Math.round(tunaiExpenses + nominal)
+    }
+  }
+
+  return calculateExpectedCashForMode({
+    mode: property?.setoranRumusMode ?? 'TUNAI_MIN_TUNAI_EXPENSE',
+    openingBalance: Math.round(property?.kasAwalSetoran ?? 0),
     tunaiReceipts,
-    tunaiExpenses
-  )
+    tunaiExpenses,
+    pettyCashExpenses,
+  })
+}
+
+async function getClosedCloseMethodTotals(
+  tanggal: string,
+  calcVersion: string | null,
+  cutOffJam: string | null,
+  currentCutOff = '00:00'
+): Promise<Record<string, number>> {
+  const bounds =
+    calcVersion === 'LEGACY_UTC_V1'
+      ? {
+          dayStart: new Date(`${tanggal}T00:00:00.000Z`),
+          dayEnd: new Date(`${tanggal}T23:59:59.999Z`),
+        }
+      : getDayBounds(tanggal, cutOffJam ?? currentCutOff)
+
+  const payments = await prisma.payment.findMany({
+    where: {
+      isVoid: false,
+      metode: { not: 'DIBAYAR_OTA' },
+      tanggal: { gte: bounds.dayStart, lte: bounds.dayEnd },
+    },
+    select: { metode: true, nominal: true, isVoid: true },
+  })
+  return calculateCashBasisSummary(payments, []).uangMasukByMethod
 }
 
 export async function GET(request: NextRequest) {
@@ -99,9 +146,19 @@ export async function GET(request: NextRequest) {
       auth.user,
       request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
     )
+    const property = await prisma.property.findFirst({
+      select: {
+        cutOffHariBisnis: true,
+        setoranRumusMode: true,
+        kasAwalSetoran: true,
+      },
+    })
+    const cutOffJam = property?.cutOffHariBisnis ?? '00:00'
+    const defaultTanggal = getTodayWibBusinessDate(cutOffJam)
+
     const { searchParams } = new URL(request.url)
     const tanggal = (
-      unlocked ? searchParams.get('tanggal') || getTodayWIB() : getTodayWIB()
+      unlocked ? searchParams.get('tanggal') || defaultTanggal : defaultTanggal
     ).slice(0, 10)
 
     if (!isValidDateStr(tanggal)) {
@@ -111,46 +168,94 @@ export async function GET(request: NextRequest) {
       )
     }
 
-    const { dayStart, dayEnd } = getDayBounds(tanggal)
+    const dateKey = getUtcDateKey(tanggal)
+    const { dayStart, dayEnd } = getDayBounds(tanggal, cutOffJam)
+    const { dayEnd: nightEnd } = getWibBusinessDayBounds(tanggal, '00:00')
 
-    const [history, existingClose, previewMetrics, pendingCheckOuts, kasDiharapkan] =
-      await Promise.all([
-        prisma.dailyClose.findMany({
-          orderBy: { tanggalBisnis: 'desc' },
-          take: 30,
-          include: {
-            closedBy: { select: USER_PUBLIC_SELECT },
-          },
-        }),
-        prisma.dailyClose.findUnique({
-          where: { tanggalBisnis: dayStart },
-          include: {
-            closedBy: { select: USER_PUBLIC_SELECT },
-          },
-        }),
-        computeDailyMetrics(tanggal),
-        prisma.reservation.findMany({
-          where: {
-            status: 'CHECKED_IN',
-            tanggalCheckOut: { lte: dayEnd },
-          },
-          include: {
-            guest: { select: { id: true, nama: true, telepon: true } },
-            room: { select: { id: true, nomor: true } },
-            folio: {
-              select: {
-                id: true,
-                nomorFolio: true,
-                totalCharge: true,
-                totalPayment: true,
-                balance: true,
-              },
+    const [history, existingClose, pendingCheckOuts] = await Promise.all([
+      prisma.dailyClose.findMany({
+        orderBy: { tanggalBisnis: 'desc' },
+        take: 30,
+        include: {
+          closedBy: { select: USER_PUBLIC_SELECT },
+        },
+      }),
+      prisma.dailyClose.findUnique({
+        where: { tanggalBisnis: dateKey },
+        include: {
+          closedBy: { select: USER_PUBLIC_SELECT },
+        },
+      }),
+      prisma.reservation.findMany({
+        where: {
+          status: 'CHECKED_IN',
+          tanggalCheckOut: { lte: nightEnd },
+        },
+        include: {
+          guest: { select: { id: true, nama: true, telepon: true } },
+          room: { select: { id: true, nomor: true } },
+          folio: {
+            select: {
+              id: true,
+              nomorFolio: true,
+              totalCharge: true,
+              totalPayment: true,
+              balance: true,
             },
           },
-          orderBy: { tanggalCheckOut: 'asc' },
-        }),
-        getExpectedCashForDate(dayStart, dayEnd),
+        },
+        orderBy: { tanggalCheckOut: 'asc' },
+      }),
+    ])
+
+    let previewMetrics
+    let kasDiharapkan: number | null
+
+    if (existingClose?.status === 'CLOSED') {
+      const closedMethods = await getClosedCloseMethodTotals(
+        tanggal,
+        existingClose.calcVersion,
+        existingClose.cutOffJam,
+        cutOffJam
+      )
+      const totalPendapatan = Math.round(
+        existingClose.pendapatanKamar + existingClose.pendapatanLain
+      )
+      previewMetrics = {
+        tanggal,
+        kamarTersedia: existingClose.kamarTersedia,
+        kamarTerjual: existingClose.kamarTerjual,
+        okupansi: existingClose.okupansi,
+        adr: existingClose.adr,
+        revpar: existingClose.revpar,
+        pendapatanKamar: Math.round(existingClose.pendapatanKamar),
+        pendapatanLain: Math.round(existingClose.pendapatanLain),
+        totalPendapatan,
+        totalPajak: Math.round(existingClose.totalPajak),
+        totalServiceCharge: Math.round(existingClose.totalServiceCharge),
+        biayaOperasional: Math.round(existingClose.biayaOperasional),
+        biayaAlokasi: Math.round(existingClose.biayaAlokasi),
+        komisiOta: Math.round(existingClose.komisiOta),
+        totalBiaya: Math.round(existingClose.totalBiaya),
+        labaOperasional: Math.round(existingClose.labaOperasional),
+        labaKas: Math.round(existingClose.labaKas),
+        uangMasuk: Math.round(existingClose.uangMasuk),
+        uangMasukByMethod: closedMethods,
+        uangKeluar: Math.round(existingClose.uangKeluar),
+        posisiKas: Math.round(existingClose.posisiKas),
+      }
+      kasDiharapkan =
+        existingClose.kasDiharapkan == null
+          ? null
+          : Math.round(existingClose.kasDiharapkan)
+    } else {
+      const [liveMetrics, expectedCash] = await Promise.all([
+        computeDailyMetrics(tanggal),
+        getExpectedCashForDate(dayStart, dayEnd, property),
       ])
+      previewMetrics = liveMetrics
+      kasDiharapkan = expectedCash
+    }
 
     const uangMasukByMethod = previewMetrics.uangMasukByMethod
     return NextResponse.json(projectDayCloseResponse({
@@ -190,10 +295,20 @@ export async function POST(request: NextRequest) {
     )
     const body = await request.json()
     const action = typeof body.action === 'string' ? body.action : 'CLOSE'
+    const property = await prisma.property.findFirst({
+      select: {
+        cutOffHariBisnis: true,
+        setoranRumusMode: true,
+        kasAwalSetoran: true,
+      },
+    })
+    const cutOffJam = property?.cutOffHariBisnis ?? '00:00'
+    const defaultTanggal = getTodayWibBusinessDate(cutOffJam)
+
     const tanggal = (
       typeof body.tanggal === 'string' && body.tanggal.trim()
         ? body.tanggal.trim()
-        : getTodayWIB()
+        : defaultTanggal || getTodayWIB()
     ).slice(0, 10)
 
     if (!isValidDateStr(tanggal)) {
@@ -203,7 +318,9 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const { dayStart, dayEnd } = getDayBounds(tanggal)
+    const dateKey = getUtcDateKey(tanggal)
+    const { dayStart, dayEnd } = getDayBounds(tanggal, cutOffJam)
+    const { dayEnd: nightEnd } = getWibBusinessDayBounds(tanggal, '00:00')
 
     if (action === 'REOPEN') {
       if (!unlocked) {
@@ -224,7 +341,7 @@ export async function POST(request: NextRequest) {
       }
 
       const existing = await prisma.dailyClose.findUnique({
-        where: { tanggalBisnis: dayStart },
+        where: { tanggalBisnis: dateKey },
       })
 
       if (!existing || existing.status !== 'CLOSED') {
@@ -264,7 +381,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: FINANCIAL_LOCKED_MESSAGE }, { status: 403 })
       }
       const existing = await prisma.dailyClose.findUnique({
-        where: { tanggalBisnis: dayStart },
+        where: { tanggalBisnis: dateKey },
       })
       if (!existing || existing.status !== 'CLOSED') {
         return NextResponse.json(
@@ -305,7 +422,21 @@ export async function POST(request: NextRequest) {
           { status: 400 }
         )
       }
-      const kasDiharapkan = await getExpectedCashForDate(dayStart, dayEnd)
+      const kasDiharapkan =
+        existing.calcVersion === 'LEGACY_UTC_V1'
+          ? existing.kasDiharapkan == null
+            ? null
+            : Math.round(existing.kasDiharapkan)
+          : await getExpectedCashForDate(dayStart, dayEnd, property)
+      if (kasDiharapkan === null) {
+        return NextResponse.json(
+          {
+            error:
+              'Kas yang diharapkan tidak tersedia pada penutupan lama. Buka kembali dan tutup ulang hari bisnis untuk menghitung ulang.',
+          },
+          { status: 409 }
+        )
+      }
       const selisihKas = calculateCashVariance(kasAktual, kasDiharapkan)
       const updated = await prisma.dailyClose.update({
         where: { id: existing.id },
@@ -356,7 +487,7 @@ export async function POST(request: NextRequest) {
 
     // Close Day
     const existing = await prisma.dailyClose.findUnique({
-      where: { tanggalBisnis: dayStart },
+      where: { tanggalBisnis: dateKey },
     })
 
     if (existing?.status === 'CLOSED') {
@@ -375,8 +506,8 @@ export async function POST(request: NextRequest) {
       const checkedInReservations = await prisma.reservation.findMany({
           where: {
             status: 'CHECKED_IN',
-            tanggalCheckIn: { lte: dayEnd },
-            tanggalCheckOut: { gt: dayEnd },
+            tanggalCheckIn: { lte: nightEnd },
+            tanggalCheckOut: { gt: nightEnd },
           },
           include: {
             room: { select: { nomor: true } },
@@ -462,17 +593,17 @@ export async function POST(request: NextRequest) {
     }
 
     const metrics = await computeDailyMetrics(tanggal)
-    const kasDiharapkan = await getExpectedCashForDate(dayStart, dayEnd)
+    const kasDiharapkan = await getExpectedCashForDate(dayStart, dayEnd, property)
     const selisihKas = calculateCashVariance(kasAktual, kasDiharapkan)
     const closedAt = new Date()
 
     const dailyClose = await prisma.dailyClose.upsert({
-      where: { tanggalBisnis: dayStart },
+      where: { tanggalBisnis: dateKey },
       create: {
-        tanggalBisnis: dayStart,
+        tanggalBisnis: dateKey,
         status: 'CLOSED',
         calcVersion: 'WIB_CASH_V2',
-        cutOffJam: '00:00',
+        cutOffJam,
         kasDiharapkan,
         kasFisikHitung: kasAktual,
         selisihKas,
@@ -501,7 +632,7 @@ export async function POST(request: NextRequest) {
       update: {
         status: 'CLOSED',
         calcVersion: 'WIB_CASH_V2',
-        cutOffJam: '00:00',
+        cutOffJam,
         kasDiharapkan,
         kasFisikHitung: kasAktual,
         selisihKas,

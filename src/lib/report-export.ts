@@ -15,10 +15,18 @@ export function financialExportGate(
   return null
 }
 
+export function sanitizeCsvCellText(text: string): string {
+  // Neutralize formula-injection triggers: =, +, -, @, tab (\t), CR (\r), or leading whitespace before formula chars
+  if (/^[\t\r]/.test(text) || /^[\t\r\n ]*[=+\-@]/.test(text)) {
+    return `'${text}`
+  }
+  return text
+}
+
 function csvCell(value: unknown): string {
   let text = value == null ? '' : String(value)
-  if (typeof value === 'string' && /^[\t\r\n ]*[=+\-@]/.test(text)) {
-    text = `'${text}`
+  if (typeof value === 'string') {
+    text = sanitizeCsvCellText(text)
   }
   return `"${text.replace(/"/g, '""')}"`
 }
@@ -64,9 +72,24 @@ type DailySummary = {
   labaKas: number
 }
 
+import { extractWibWallClock } from './wib-time'
+
+const RESERVED_METHODS = new Set(['TUNAI', 'TRANSFER', 'REDDOORZ'])
+
+function toWibDateString(raw: string): string {
+  const trimmed = raw.trim()
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed
+  if (/^\d{4}-\d{2}$/.test(trimmed)) return trimmed
+  const parsed = new Date(trimmed)
+  if (!Number.isNaN(parsed.getTime())) {
+    return extractWibWallClock(parsed).dateStr
+  }
+  return trimmed
+}
+
 export function buildDailyReportCsv(input: unknown): string {
   const report = asRecord(input, 'Daily report')
-  const tanggal = requiredString(report.tanggal, 'Daily report date')
+  const tanggal = toWibDateString(requiredString(report.tanggal, 'Daily report date'))
   const source = asRecord(report.dailyFlash, 'Daily report summary')
   const methods = asRecord(source.uangMasukByMethod, 'Payment method totals')
   const summary: DailySummary = {
@@ -85,29 +108,25 @@ export function buildDailyReportCsv(input: unknown): string {
   }
   const otherReceipts = Object.entries(summary.uangMasukByMethod).reduce(
     (total, [method, nominal]) =>
-      method === 'TUNAI' || method === 'TRANSFER'
-        ? total
-        : Math.round(total + nominal),
+      RESERVED_METHODS.has(method) ? total : Math.round(total + nominal),
     0
   )
   return createCsv([
     ['jenis', 'periode', 'metrik', 'nilai', 'satuan'],
-    ['HARIAN', tanggal, 'Kamar tersedia', summary.kamarTersedia, 'kamar'],
-    ['HARIAN', tanggal, 'Kamar terjual', summary.kamarTerjual, 'kamar'],
+    ['HARIAN', tanggal, 'Kamar tersedia', Math.round(summary.kamarTersedia), 'kamar'],
+    ['HARIAN', tanggal, 'Kamar terjual', Math.round(summary.kamarTerjual), 'kamar'],
     ['HARIAN', tanggal, 'Okupansi', summary.okupansi, 'persen'],
     ['HARIAN', tanggal, 'Penerimaan tunai', summary.uangMasukByMethod.TUNAI ?? 0, 'IDR'],
     ['HARIAN', tanggal, 'Penerimaan transfer', summary.uangMasukByMethod.TRANSFER ?? 0, 'IDR'],
+    ['HARIAN', tanggal, 'Penerimaan REDDOORZ', summary.uangMasukByMethod.REDDOORZ ?? 0, 'IDR'],
     ['HARIAN', tanggal, 'Penerimaan metode lain', otherReceipts, 'IDR'],
     ['HARIAN', tanggal, 'Total penerimaan', summary.uangMasuk, 'IDR'],
     ['HARIAN', tanggal, 'Pengeluaran', summary.uangKeluar, 'IDR'],
     ['HARIAN', tanggal, 'Laba kas', summary.labaKas, 'IDR'],
-    ['HARIAN', tanggal, 'Pajak', 0, 'IDR'],
   ])
 }
 
 type PeriodSummary = {
-  totalPendapatan: number
-  totalBiaya: number
   labaKas: number
   uangMasuk: number
   uangMasukByMethod: Record<string, number>
@@ -121,21 +140,17 @@ type MonthlyReport = {
   bulan: string
   mtd: PeriodSummary
   ytd: PeriodSummary
-  usaliMonthly: { totalPendapatan: number; totalBiaya: number }
   expenseByCategory: Array<{ category: string; total: number }>
-  revenueByCategory: Array<{ category: string; total: number }>
 }
 
 export function buildMonthlyReportCsv(input: unknown): string {
   const source = asRecord(input, 'Monthly report')
-  const bulan = requiredString(source.bulan, 'Monthly report period')
+  const bulan = toWibDateString(requiredString(source.bulan, 'Monthly report period'))
   const mtdSource = asRecord(source.mtd, 'MTD report')
   const ytdSource = asRecord(source.ytd, 'YTD report')
   function periodSummary(value: Record<string, unknown>): PeriodSummary {
     const methods = asRecord(value.uangMasukByMethod, 'Payment method totals')
     return {
-      totalPendapatan: amount(value.totalPendapatan, 'Revenue total'),
-      totalBiaya: amount(value.totalBiaya, 'Accrual expense total'),
       labaKas: amount(value.labaKas, 'Cash-basis profit'),
       uangMasuk: amount(value.uangMasuk, 'Payment total'),
       uangMasukByMethod: Object.fromEntries(
@@ -167,18 +182,7 @@ export function buildMonthlyReportCsv(input: unknown): string {
     bulan,
     mtd: periodSummary(mtdSource),
     ytd: periodSummary(ytdSource),
-    usaliMonthly: {
-      totalPendapatan: amount(
-        asRecord(source.usaliMonthly, 'Monthly statement').totalPendapatan,
-        'Monthly statement revenue'
-      ),
-      totalBiaya: amount(
-        asRecord(source.usaliMonthly, 'Monthly statement').totalBiaya,
-        'Monthly statement expenses'
-      ),
-    },
     expenseByCategory: categoryRows(source.expenseByCategory, 'nama', 'Expense category'),
-    revenueByCategory: categoryRows(source.revenueByCategory, 'kategori', 'Revenue category'),
   }
   const rows: unknown[][] = [
     ['jenis', 'periode', 'metrik', 'nilai', 'satuan'],
@@ -190,35 +194,25 @@ export function buildMonthlyReportCsv(input: unknown): string {
   ] as const) {
     const otherReceipts = Object.entries(summary.uangMasukByMethod).reduce(
       (total, [method, nominal]) =>
-        method === 'TUNAI' || method === 'TRANSFER'
-          ? total
-          : Math.round(total + nominal),
+        RESERVED_METHODS.has(method) ? total : Math.round(total + nominal),
       0
     )
     rows.push(
-      [periodName, report.bulan, 'Kamar tersedia', summary.kamarTersedia, 'kamar'],
-      [periodName, report.bulan, 'Kamar terjual', summary.kamarTerjual, 'kamar'],
+      [periodName, report.bulan, 'Kamar tersedia', Math.round(summary.kamarTersedia), 'kamar'],
+      [periodName, report.bulan, 'Kamar terjual', Math.round(summary.kamarTerjual), 'kamar'],
       [periodName, report.bulan, 'Okupansi', summary.okupansi, 'persen'],
       [periodName, report.bulan, 'Penerimaan tunai', Math.round(summary.uangMasukByMethod.TUNAI ?? 0), 'IDR'],
       [periodName, report.bulan, 'Penerimaan transfer', Math.round(summary.uangMasukByMethod.TRANSFER ?? 0), 'IDR'],
+      [periodName, report.bulan, 'Penerimaan REDDOORZ', Math.round(summary.uangMasukByMethod.REDDOORZ ?? 0), 'IDR'],
       [periodName, report.bulan, 'Penerimaan metode lain', otherReceipts, 'IDR'],
       [periodName, report.bulan, 'Total penerimaan', Math.round(summary.uangMasuk), 'IDR'],
       [periodName, report.bulan, 'Pengeluaran', Math.round(summary.uangKeluar), 'IDR'],
-      [periodName, report.bulan, 'Laba kas', Math.round(summary.labaKas), 'IDR'],
-      [periodName, report.bulan, 'Pajak', 0, 'IDR']
+      [periodName, report.bulan, 'Laba kas', Math.round(summary.labaKas), 'IDR']
     )
   }
 
-  rows.push(
-    ['BULANAN', report.bulan, 'Pendapatan akrual', report.usaliMonthly.totalPendapatan, 'IDR'],
-    ['BULANAN', report.bulan, 'Biaya akrual', report.usaliMonthly.totalBiaya, 'IDR']
-  )
-
   for (const expense of report.expenseByCategory) {
     rows.push(['PENGELUARAN', report.bulan, expense.category, expense.total, 'IDR'])
-  }
-  for (const revenue of report.revenueByCategory) {
-    rows.push(['PENDAPATAN', report.bulan, revenue.category, revenue.total, 'IDR'])
   }
   return createCsv(rows)
 }

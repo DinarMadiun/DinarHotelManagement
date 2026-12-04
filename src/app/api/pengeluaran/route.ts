@@ -15,7 +15,6 @@ import {
 import {
   countDaysInclusive,
   getDayBounds,
-  getTodayWIB,
   isValidDateStr,
 } from '@/lib/daily-metrics'
 
@@ -36,12 +35,14 @@ const VALID_PETTY_CASH_JENIS = [
 ] as const
 
 function parseDateInput(value?: string): Date | null {
-  if (!value) return new Date(`${getTodayWIB()}T00:00:00.000Z`)
-  const datePart = value.slice(0, 10)
-  if (isValidDateStr(datePart)) {
-    return new Date(`${datePart}T00:00:00.000Z`)
+  if (!value) return new Date()
+  const trimmed = value.trim()
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed) && isValidDateStr(trimmed)) {
+    // Store date-only expense entries at noon WIB (05:00Z) so they remain on the
+    // intended WIB calendar & business day for all standard morning/midnight cutoffs.
+    return new Date(`${trimmed}T05:00:00.000Z`)
   }
-  const parsed = new Date(value)
+  const parsed = new Date(trimmed)
   return Number.isNaN(parsed.getTime()) ? null : parsed
 }
 
@@ -95,6 +96,10 @@ export async function GET(request: NextRequest) {
     const pettyCashWhere: Record<string, unknown> = {}
 
     if (from || to) {
+      const property = await prisma.property.findFirst({
+        select: { cutOffHariBisnis: true },
+      })
+      const cutOff = property?.cutOffHariBisnis ?? '00:00'
       const tanggalFilter: Record<string, Date> = {}
       if (from) {
         if (!isValidDateStr(from)) {
@@ -103,7 +108,7 @@ export async function GET(request: NextRequest) {
             { status: 400 }
           )
         }
-        tanggalFilter.gte = getDayBounds(from).dayStart
+        tanggalFilter.gte = getDayBounds(from, cutOff).dayStart
       }
       if (to) {
         if (!isValidDateStr(to)) {
@@ -112,7 +117,7 @@ export async function GET(request: NextRequest) {
             { status: 400 }
           )
         }
-        tanggalFilter.lte = getDayBounds(to).dayEnd
+        tanggalFilter.lte = getDayBounds(to, cutOff).dayEnd
       }
       expenseWhere.tanggal = tanggalFilter
       pettyCashWhere.tanggal = tanggalFilter

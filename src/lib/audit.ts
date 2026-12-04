@@ -1,6 +1,20 @@
 import { prisma } from './prisma'
 
-export type AuditAction = 'CREATE' | 'UPDATE' | 'DELETE' | 'VOID' | 'LOGIN' | 'CLOSE_DAY' | 'REOPEN_DAY' | 'APPROVE' | 'REJECT'
+export type AuditAction =
+  | 'CREATE'
+  | 'UPDATE'
+  | 'DELETE'
+  | 'VOID'
+  | 'LOGIN'
+  | 'CLOSE_DAY'
+  | 'REOPEN_DAY'
+  | 'APPROVE'
+  | 'REJECT'
+  | 'EXPORT'
+  | 'UNLOCK'
+  | 'FAIL'
+  | 'EXPIRE'
+  | 'WAIVE'
 
 export async function createAuditLog(params: {
   userId: string

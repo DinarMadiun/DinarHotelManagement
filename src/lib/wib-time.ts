@@ -114,3 +114,53 @@ export function computeLateCheckOutHoursWib(
   const lateSeconds = secondsIntoDay - standardSeconds
   return Math.ceil(lateSeconds / 3600)
 }
+
+/**
+ * Parses a YYYY-MM-DD business date string into the canonical UTC midnight key
+ * stored in DailyClose.tanggalBisnis.
+ */
+export function getUtcDateKey(dateStr: string): Date {
+  const trimmed = dateStr.trim()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    throw new Error(`Invalid YYYY-MM-DD date string: "${dateStr}"`)
+  }
+  const d = new Date(`${trimmed}T00:00:00.000Z`)
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== trimmed) {
+    throw new Error(`Invalid calendar date: "${dateStr}"`)
+  }
+  return d
+}
+
+/**
+ * Computes exact UTC bounds [dayStart, dayEnd] for a WIB business day with cutOffHariBisnis (HH:mm).
+ * With default '00:00', 2026-10-28 runs from 2026-10-27T17:00:00.000Z to 2026-10-28T16:59:59.999Z.
+ */
+export function getWibBusinessDayBounds(
+  dateStr: string,
+  cutOffHhMm = '00:00'
+): { dayStart: Date; dayEnd: Date } {
+  const dateKey = getUtcDateKey(dateStr)
+  const cutOffMinutes = parseHhMmToMinutes(cutOffHhMm)
+  const dayStart = new Date(dateKey.getTime() - WIB_OFFSET_MS + cutOffMinutes * 60_000)
+  const dayEnd = new Date(dayStart.getTime() + MS_PER_DAY - 1)
+  return { dayStart, dayEnd }
+}
+
+/**
+ * Maps an instant to its YYYY-MM-DD WIB business date using cutOffHariBisnis (default '00:00').
+ */
+export function getWibBusinessDate(instant: Date, cutOffHhMm = '00:00'): string {
+  if (Number.isNaN(instant.getTime())) {
+    throw new Error('Invalid Date passed to getWibBusinessDate')
+  }
+  const cutOffMinutes = parseHhMmToMinutes(cutOffHhMm)
+  const shiftedForCutOff = new Date(instant.getTime() - cutOffMinutes * 60_000)
+  return extractWibWallClock(shiftedForCutOff).dateStr
+}
+
+/**
+ * Returns the current YYYY-MM-DD WIB business date using cutOffHariBisnis (default '00:00').
+ */
+export function getTodayWibBusinessDate(cutOffHhMm = '00:00', now = new Date()): string {
+  return getWibBusinessDate(now, cutOffHhMm)
+}

@@ -1,6 +1,12 @@
 import { prisma } from './prisma'
 import { calculateDailyKPIs } from './calculations'
 import { calculateCashBasisSummary } from './cash-basis'
+import {
+  extractWibWallClock,
+  getUtcDateKey,
+  getWibBusinessDate,
+  getWibBusinessDayBounds,
+} from './wib-time'
 
 export interface DailyMetrics {
   tanggal: string
@@ -59,11 +65,13 @@ export function addDaysStr(dateStr: string, delta: number): string {
   return d.toISOString().slice(0, 10)
 }
 
-export function getDayBounds(dateStr: string): { dayStart: Date; dayEnd: Date } {
-  return {
-    dayStart: new Date(`${dateStr}T00:00:00.000Z`),
-    dayEnd: new Date(`${dateStr}T23:59:59.999Z`),
-  }
+export { getUtcDateKey }
+
+export function getDayBounds(
+  dateStr: string,
+  cutOffHariBisnis = '00:00'
+): { dayStart: Date; dayEnd: Date } {
+  return getWibBusinessDayBounds(dateStr, cutOffHariBisnis)
 }
 
 export function getMonthBounds(bulanStr: string): {
@@ -108,7 +116,15 @@ export function countRecurringOverlapDays(
  * Menghitung metrik bisnis harian (live) untuk satu tanggal (YYYY-MM-DD).
  */
 export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics> {
-  const { dayStart, dayEnd } = getDayBounds(dateStr)
+  const property = await prisma.property.findFirst({
+    select: {
+      cutOffHariBisnis: true,
+    },
+  })
+  const cutOffHariBisnis = property?.cutOffHariBisnis ?? '00:00'
+  const { dayStart, dayEnd } = getDayBounds(dateStr, cutOffHariBisnis)
+  const { dayStart: nightStart, dayEnd: nightEnd } = getWibBusinessDayBounds(dateStr, '00:00')
+  const dateKey = getUtcDateKey(dateStr)
 
   const [
     kamarTersedia,
@@ -128,8 +144,8 @@ export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics
     prisma.reservation.findMany({
       where: {
         status: { in: ['CHECKED_IN', 'CHECKED_OUT'] },
-        tanggalCheckIn: { lte: dayEnd },
-        tanggalCheckOut: { gt: dayEnd },
+        tanggalCheckIn: { lte: nightEnd },
+        tanggalCheckOut: { gt: nightEnd },
       },
       select: { id: true },
     }),
@@ -161,8 +177,8 @@ export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics
     prisma.recurringExpense.findMany({
       where: {
         aktif: true,
-        periodeAwal: { lte: dayEnd },
-        periodeAkhir: { gte: dayStart },
+        periodeAwal: { lte: nightEnd },
+        periodeAkhir: { gte: nightStart },
       },
       select: {
         alokasiHarian: true,
@@ -178,7 +194,7 @@ export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics
     }),
     prisma.dailyClose.findFirst({
       where: {
-        tanggalBisnis: { lt: dayStart },
+        tanggalBisnis: { lt: dateKey },
         status: 'CLOSED',
       },
       orderBy: { tanggalBisnis: 'desc' },
@@ -285,8 +301,16 @@ export async function computePeriodMetrics(
   startStr: string,
   endStr: string
 ): Promise<PeriodMetrics> {
-  const { dayStart: rangeStart } = getDayBounds(startStr)
-  const { dayEnd: rangeEnd } = getDayBounds(endStr)
+  const property = await prisma.property.findFirst({
+    select: {
+      cutOffHariBisnis: true,
+    },
+  })
+  const cutOffHariBisnis = property?.cutOffHariBisnis ?? '00:00'
+  const { dayStart: rangeStart } = getDayBounds(startStr, cutOffHariBisnis)
+  const { dayEnd: rangeEnd } = getDayBounds(endStr, cutOffHariBisnis)
+  const { dayStart: nightRangeStart } = getWibBusinessDayBounds(startStr, '00:00')
+  const { dayEnd: nightRangeEnd } = getWibBusinessDayBounds(endStr, '00:00')
   const jumlahHari = countDaysInclusive(startStr, endStr)
 
   const [
@@ -306,8 +330,8 @@ export async function computePeriodMetrics(
     prisma.reservation.findMany({
       where: {
         status: { in: ['CHECKED_IN', 'CHECKED_OUT'] },
-        tanggalCheckIn: { lte: rangeEnd },
-        tanggalCheckOut: { gt: rangeStart },
+        tanggalCheckIn: { lte: nightRangeEnd },
+        tanggalCheckOut: { gt: nightRangeStart },
       },
       select: {
         id: true,
@@ -344,8 +368,8 @@ export async function computePeriodMetrics(
     prisma.recurringExpense.findMany({
       where: {
         aktif: true,
-        periodeAwal: { lte: rangeEnd },
-        periodeAkhir: { gte: rangeStart },
+        periodeAwal: { lte: nightRangeEnd },
+        periodeAkhir: { gte: nightRangeStart },
       },
       select: {
         periodeAwal: true,
@@ -368,11 +392,11 @@ export async function computePeriodMetrics(
   // Hitung room-nights terjual per tanggal (deduplikasi reservasi & FolioCharge KAMAR per hari)
   const soldRoomNights = new Set<string>()
   for (const res of reservations) {
-    const ciStr = res.tanggalCheckIn.toISOString().slice(0, 10)
+    const ciStr = extractWibWallClock(res.tanggalCheckIn).dateStr
     // Checkout day tidak dihitung malam menginap kecuali tanggalCheckOut > dayEnd
     let cursor = ciStr > startStr ? ciStr : startStr
     while (cursor <= endStr) {
-      const { dayEnd } = getDayBounds(cursor)
+      const { dayEnd } = getWibBusinessDayBounds(cursor, '00:00')
       if (res.tanggalCheckIn <= dayEnd && res.tanggalCheckOut > dayEnd) {
         soldRoomNights.add(`${cursor}:${res.id}`)
       }
@@ -390,7 +414,7 @@ export async function computePeriodMetrics(
     if (c.kategori === 'KAMAR') {
       pendapatanKamar += nominal
       if (c.folio?.reservationId) {
-        const chargeDate = c.tanggal.toISOString().slice(0, 10)
+        const chargeDate = getWibBusinessDate(c.tanggal, cutOffHariBisnis)
         soldRoomNights.add(`${chargeDate}:${c.folio.reservationId}`)
       }
     } else {
