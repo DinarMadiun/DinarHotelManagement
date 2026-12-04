@@ -7,6 +7,7 @@ import { calculateTaxAndService } from '@/lib/calculations'
 import {
   projectBlindDailyClose,
   projectDayCloseResponse,
+  projectDailyCloseResponse,
 } from '@/lib/financial-fields'
 import {
   FINANCIAL_LOCKED_MESSAGE,
@@ -19,11 +20,74 @@ import {
   getTodayWIB,
   isValidDateStr,
 } from '@/lib/daily-metrics'
+import { calculateCashVariance, calculateExpectedCash } from '@/lib/cash-basis'
 
 const USER_PUBLIC_SELECT = {
   id: true,
   nama: true,
   username: true,
+}
+
+function parseCashAmount(value: unknown): number | null {
+  if (
+    (typeof value !== 'number' && typeof value !== 'string') ||
+    (typeof value === 'string' && !value.trim())
+  ) {
+    return null
+  }
+  const parsed = Number(value)
+  const rounded = Math.round(parsed)
+  return Number.isSafeInteger(rounded) && rounded >= 0 ? rounded : null
+}
+
+function parseCashNote(value: unknown): string | null {
+  if (value === undefined || value === null || value === '') return null
+  if (typeof value !== 'string' || value.length > 2000) return null
+  return value.trim() || null
+}
+
+function isValidCashNote(value: unknown): boolean {
+  return value == null || value === '' || (typeof value === 'string' && value.length <= 2000)
+}
+
+async function getExpectedCashForDate(dayStart: Date, dayEnd: Date): Promise<number> {
+  const [property, payments, expenses] = await Promise.all([
+    prisma.property.findFirst({
+      select: { setoranRumusMode: true, kasAwalSetoran: true },
+    }),
+    prisma.payment.findMany({
+      where: {
+        isVoid: false,
+        metode: 'TUNAI',
+        tanggal: { gte: dayStart, lte: dayEnd },
+      },
+      select: { nominal: true },
+    }),
+    prisma.expense.findMany({
+      where: {
+        statusApproval: 'APPROVED',
+        metodeBayar: 'TUNAI',
+        tanggal: { gte: dayStart, lte: dayEnd },
+      },
+      select: { nominal: true },
+    }),
+  ])
+  if (property && property.setoranRumusMode !== 'TUNAI_MIN_TUNAI_EXPENSE') {
+    throw new Error(`Unsupported setoran formula: ${property.setoranRumusMode}`)
+  }
+  const tunaiReceipts = payments.reduce(
+    (sum, payment) => Math.round(sum + Math.round(payment.nominal)),
+    0
+  )
+  const tunaiExpenses = expenses.reduce(
+    (sum, expense) => Math.round(sum + Math.round(expense.nominal)),
+    0
+  )
+  return calculateExpectedCash(
+    Math.round(property?.kasAwalSetoran ?? 0),
+    tunaiReceipts,
+    tunaiExpenses
+  )
 }
 
 export async function GET(request: NextRequest) {
@@ -49,7 +113,7 @@ export async function GET(request: NextRequest) {
 
     const { dayStart, dayEnd } = getDayBounds(tanggal)
 
-    const [history, existingClose, previewMetrics, pendingCheckOuts, payments] =
+    const [history, existingClose, previewMetrics, pendingCheckOuts, kasDiharapkan] =
       await Promise.all([
         prisma.dailyClose.findMany({
           orderBy: { tanggalBisnis: 'desc' },
@@ -85,29 +149,20 @@ export async function GET(request: NextRequest) {
           },
           orderBy: { tanggalCheckOut: 'asc' },
         }),
-        prisma.payment.groupBy({
-          by: ['metode'],
-          where: {
-            isVoid: false,
-            metode: { not: 'DIBAYAR_OTA' },
-            tanggal: { gte: dayStart, lte: dayEnd },
-          },
-          _sum: { nominal: true },
-        }),
+        getExpectedCashForDate(dayStart, dayEnd),
       ])
 
-    const uangMasukByMethod = Object.fromEntries(
-      payments.map((payment) => [
-        payment.metode,
-        Math.round(payment._sum.nominal ?? 0),
-      ])
-    )
+    const uangMasukByMethod = previewMetrics.uangMasukByMethod
     return NextResponse.json(projectDayCloseResponse({
       tanggal,
       history,
       preview: {
         ...previewMetrics,
         uangMasukByMethod,
+        kasDiharapkan,
+        kasAktual: existingClose?.kasFisikHitung ?? null,
+        selisihKas: existingClose?.selisihKas ?? null,
+        catatanSetoran: existingClose?.catatanSetoran ?? null,
         status: existingClose?.status ?? 'OPEN',
         dailyClose:
           existingClose?.status === 'CLOSED' || unlocked
@@ -204,6 +259,101 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ dailyClose: updated })
     }
 
+    if (action === 'REVIEW_VARIANCE' || action === 'ADJUST_SETORAN') {
+      if (!unlocked) {
+        return NextResponse.json({ error: FINANCIAL_LOCKED_MESSAGE }, { status: 403 })
+      }
+      const existing = await prisma.dailyClose.findUnique({
+        where: { tanggalBisnis: dayStart },
+      })
+      if (!existing || existing.status !== 'CLOSED') {
+        return NextResponse.json(
+          { error: 'Hari bisnis harus ditutup sebelum meninjau selisih kas.' },
+          { status: 400 }
+        )
+      }
+
+      if (action === 'REVIEW_VARIANCE') {
+        await createAuditLog({
+          userId: user.id,
+          aksi: 'UPDATE',
+          entitas: 'DailyClose',
+          entitasId: existing.id,
+          dataAfter: {
+            tindakan: 'REVIEW_CASH_VARIANCE',
+            tanggalBisnis: tanggal,
+            kasDiharapkan: existing.kasDiharapkan,
+            kasFisikHitung: existing.kasFisikHitung,
+            selisihKas: existing.selisihKas,
+          },
+          keterangan: `Meninjau selisih kas tutup hari ${tanggal}`,
+        })
+        return NextResponse.json({ dailyClose: projectDailyCloseResponse(existing, true) })
+      }
+
+      const kasAktual = parseCashAmount(body.kasAktual)
+      const catatanSetoran = parseCashNote(body.catatanSetoran)
+      if (kasAktual === null) {
+        return NextResponse.json(
+          { error: 'Jumlah kas fisik wajib berupa Rupiah bulat yang tidak negatif.' },
+          { status: 400 }
+        )
+      }
+      if (!isValidCashNote(body.catatanSetoran)) {
+        return NextResponse.json(
+          { error: 'Catatan setoran harus berupa teks maksimal 2000 karakter.' },
+          { status: 400 }
+        )
+      }
+      const kasDiharapkan = await getExpectedCashForDate(dayStart, dayEnd)
+      const selisihKas = calculateCashVariance(kasAktual, kasDiharapkan)
+      const updated = await prisma.dailyClose.update({
+        where: { id: existing.id },
+        data: { kasDiharapkan, kasFisikHitung: kasAktual, selisihKas, catatanSetoran },
+        include: { closedBy: { select: USER_PUBLIC_SELECT } },
+      })
+      await createAuditLog({
+        userId: user.id,
+        aksi: 'UPDATE',
+        entitas: 'DailyClose',
+        entitasId: updated.id,
+        dataBefore: {
+          kasDiharapkan: existing.kasDiharapkan,
+          kasFisikHitung: existing.kasFisikHitung,
+          selisihKas: existing.selisihKas,
+          catatanSetoran: existing.catatanSetoran,
+        },
+        dataAfter: {
+          tindakan: 'ADJUST_CASH_DEPOSIT',
+          kasDiharapkan,
+          kasFisikHitung: kasAktual,
+          selisihKas,
+          catatanSetoran,
+        },
+        keterangan: `Menyesuaikan setoran kas tutup hari ${tanggal}`,
+      })
+      return NextResponse.json({ dailyClose: updated })
+    }
+
+    if (action !== 'CLOSE') {
+      return NextResponse.json({ error: 'Aksi tutup hari tidak valid.' }, { status: 400 })
+    }
+
+    const kasAktual = parseCashAmount(body.kasAktual)
+    const catatanSetoran = parseCashNote(body.catatanSetoran)
+    if (kasAktual === null) {
+      return NextResponse.json(
+        { error: 'Jumlah kas fisik wajib berupa Rupiah bulat yang tidak negatif.' },
+        { status: 400 }
+      )
+    }
+    if (!isValidCashNote(body.catatanSetoran)) {
+      return NextResponse.json(
+        { error: 'Catatan setoran harus berupa teks maksimal 2000 karakter.' },
+        { status: 400 }
+      )
+    }
+
     // Close Day
     const existing = await prisma.dailyClose.findUnique({
       where: { tanggalBisnis: dayStart },
@@ -222,12 +372,7 @@ export async function POST(request: NextRequest) {
     let postedChargesCount = 0
 
     if (postRoomCharges) {
-      const [taxConfig, checkedInReservations] = await Promise.all([
-        prisma.taxConfig.findFirst({
-          where: { aktif: true },
-          orderBy: { berlakuSejak: 'desc' },
-        }),
-        prisma.reservation.findMany({
+      const checkedInReservations = await prisma.reservation.findMany({
           where: {
             status: 'CHECKED_IN',
             tanggalCheckIn: { lte: dayEnd },
@@ -248,13 +393,7 @@ export async function POST(request: NextRequest) {
               },
             },
           },
-        }),
-      ])
-
-      const pajakDaerahPct = taxConfig?.pajakDaerahPct ?? 10
-      const serviceChargePct = taxConfig?.serviceChargePct ?? 10
-      const modeHarga =
-        taxConfig?.modeHarga === 'INCLUSIVE' ? 'INCLUSIVE' : 'EXCLUSIVE'
+        })
 
       await prisma.$transaction(async (tx) => {
         for (const res of checkedInReservations) {
@@ -274,10 +413,10 @@ export async function POST(request: NextRequest) {
           }
 
           const taxResult = calculateTaxAndService({
-            baseAmount: res.tarifPerMalam,
-            pajakDaerahPct,
-            serviceChargePct,
-            modeHarga,
+            baseAmount: Math.round(res.tarifPerMalam),
+            pajakDaerahPct: 0,
+            serviceChargePct: 0,
+            modeHarga: 'EXCLUSIVE',
           })
 
           await tx.folioCharge.create({
@@ -323,6 +462,8 @@ export async function POST(request: NextRequest) {
     }
 
     const metrics = await computeDailyMetrics(tanggal)
+    const kasDiharapkan = await getExpectedCashForDate(dayStart, dayEnd)
+    const selisihKas = calculateCashVariance(kasAktual, kasDiharapkan)
     const closedAt = new Date()
 
     const dailyClose = await prisma.dailyClose.upsert({
@@ -330,6 +471,12 @@ export async function POST(request: NextRequest) {
       create: {
         tanggalBisnis: dayStart,
         status: 'CLOSED',
+        calcVersion: 'WIB_CASH_V2',
+        cutOffJam: '00:00',
+        kasDiharapkan,
+        kasFisikHitung: kasAktual,
+        selisihKas,
+        catatanSetoran,
         kamarTersedia: metrics.kamarTersedia,
         kamarTerjual: metrics.kamarTerjual,
         okupansi: metrics.okupansi,
@@ -353,6 +500,12 @@ export async function POST(request: NextRequest) {
       },
       update: {
         status: 'CLOSED',
+        calcVersion: 'WIB_CASH_V2',
+        cutOffJam: '00:00',
+        kasDiharapkan,
+        kasFisikHitung: kasAktual,
+        selisihKas,
+        catatanSetoran,
         kamarTersedia: metrics.kamarTersedia,
         kamarTerjual: metrics.kamarTerjual,
         okupansi: metrics.okupansi,
@@ -391,6 +544,10 @@ export async function POST(request: NextRequest) {
         totalPendapatan: metrics.totalPendapatan,
         totalBiaya: metrics.totalBiaya,
         labaOperasional: metrics.labaOperasional,
+        kasDiharapkan,
+        kasFisikHitung: kasAktual,
+        selisihKas,
+        catatanSetoran,
         postedChargesCount,
       },
       keterangan: `Tutup hari bisnis ${tanggal} (${postedChargesCount} tagihan kamar diposting)`,

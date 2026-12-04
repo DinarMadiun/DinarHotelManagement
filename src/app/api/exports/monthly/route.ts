@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { GET as getReport } from '@/app/api/laporan/route'
 import { authorizeApi } from '@/lib/api-utils'
 import { createAuditLog } from '@/lib/audit'
+import { buildMonthlyReportCsv, financialExportGate } from '@/lib/report-export'
 import {
   FINANCIAL_LOCKED_MESSAGE,
   FINANCIAL_UNLOCK_COOKIE,
@@ -17,12 +18,12 @@ export async function GET(request: NextRequest) {
     auth.user,
     request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
   )
-  if (!unlocked) {
-    return NextResponse.json({ error: FINANCIAL_LOCKED_MESSAGE }, { status: 403 })
-  }
-  if (!can(auth.user, 'laporan.read')) {
-    return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 })
-  }
+  const gate = financialExportGate(
+    unlocked,
+    can(auth.user, 'laporan.read'),
+    FINANCIAL_LOCKED_MESSAGE
+  )
+  if (gate) return gate
 
   const reportResponse = await getReport(request)
   if (!reportResponse.ok) return reportResponse
@@ -42,14 +43,7 @@ export async function GET(request: NextRequest) {
   ) {
     return NextResponse.json({ error: FINANCIAL_LOCKED_MESSAGE }, { status: 403 })
   }
-  const payload = {
-    bulan: report.bulan,
-    mtd: report.mtd,
-    ytd: report.ytd,
-    usaliMonthly: report.usaliMonthly,
-    expenseByCategory: report.expenseByCategory,
-    revenueByCategory: report.revenueByCategory,
-  }
+  const csv = buildMonthlyReportCsv(report)
 
   await createAuditLog({
     userId: auth.user.id,
@@ -59,10 +53,11 @@ export async function GET(request: NextRequest) {
     dataAfter: { jenis: 'MONTHLY' },
   })
 
-  return new NextResponse(JSON.stringify(payload), {
+  const bulan = String(report.bulan)
+  return new NextResponse(csv, {
     headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Content-Disposition': 'attachment; filename="laporan-bulanan.json"',
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="laporan-bulanan-${bulan}.csv"`,
       'Cache-Control': 'no-store',
     },
   })

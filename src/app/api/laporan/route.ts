@@ -6,6 +6,7 @@ import {
   isFinancialUnlocked,
 } from '@/lib/financial-unlock'
 import { projectReportResponse } from '@/lib/financial-fields'
+import { calculateCashBasisSummary } from '@/lib/cash-basis'
 import {
   addDaysStr,
   computeDailyMetrics,
@@ -50,6 +51,7 @@ async function getFlashForDate(
       labaOperasional: closed.labaOperasional,
       labaKas: closed.labaKas,
       uangMasuk: closed.uangMasuk,
+      uangMasukByMethod: await getMoneyReceivedByMethod(dateStr),
       uangKeluar: closed.uangKeluar,
       posisiKas: closed.posisiKas,
       isClosed: true,
@@ -62,21 +64,15 @@ async function getFlashForDate(
 
 async function getMoneyReceivedByMethod(dateStr: string): Promise<Record<string, number>> {
   const { dayStart, dayEnd } = getDayBounds(dateStr)
-  const payments = await prisma.payment.groupBy({
-    by: ['metode'],
+  const payments = await prisma.payment.findMany({
     where: {
       isVoid: false,
       metode: { not: 'DIBAYAR_OTA' },
       tanggal: { gte: dayStart, lte: dayEnd },
     },
-    _sum: { nominal: true },
+    select: { metode: true, nominal: true, isVoid: true },
   })
-  return Object.fromEntries(
-    payments.map((payment) => [
-      payment.metode,
-      Math.round(payment._sum.nominal ?? 0),
-    ])
-  )
+  return calculateCashBasisSummary(payments, []).uangMasukByMethod
 }
 
 function stripProfitFields<T extends object>(

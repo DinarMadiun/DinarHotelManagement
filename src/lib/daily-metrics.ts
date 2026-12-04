@@ -1,5 +1,6 @@
 import { prisma } from './prisma'
 import { calculateDailyKPIs } from './calculations'
+import { calculateCashBasisSummary } from './cash-basis'
 
 export interface DailyMetrics {
   tanggal: string
@@ -20,6 +21,7 @@ export interface DailyMetrics {
   labaOperasional: number
   labaKas: number
   uangMasuk: number
+  uangMasukByMethod: Record<string, number>
   uangKeluar: number
   posisiKas: number
 }
@@ -153,6 +155,7 @@ export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics
         categoryId: true,
         jenisBeban: true,
         nominal: true,
+        statusApproval: true,
       },
     }),
     prisma.recurringExpense.findMany({
@@ -171,7 +174,7 @@ export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics
         metode: { not: 'DIBAYAR_OTA' },
         tanggal: { gte: dayStart, lte: dayEnd },
       },
-      select: { nominal: true },
+      select: { nominal: true, metode: true, isVoid: true },
     }),
     prisma.dailyClose.findFirst({
       where: {
@@ -224,7 +227,9 @@ export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics
     0
   )
 
-  const uangMasuk = payments.reduce((sum, payment) => sum + Math.round(payment.nominal), 0)
+  const cashBasis = calculateCashBasisSummary(payments, approvedExpenses)
+  const uangMasuk = cashBasis.uangMasuk
+  uangKeluar = cashBasis.uangKeluar
 
   pendapatanKamar = Math.round(pendapatanKamar)
   pendapatanLain = Math.round(pendapatanLain)
@@ -267,6 +272,7 @@ export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics
     labaOperasional: kpis.labaOperasional,
     labaKas: kpis.labaKas,
     uangMasuk,
+    uangMasukByMethod: cashBasis.uangMasukByMethod,
     uangKeluar,
     posisiKas,
   }
@@ -332,6 +338,7 @@ export async function computePeriodMetrics(
         categoryId: true,
         jenisBeban: true,
         nominal: true,
+        statusApproval: true,
       },
     }),
     prisma.recurringExpense.findMany({
@@ -352,7 +359,7 @@ export async function computePeriodMetrics(
         metode: { not: 'DIBAYAR_OTA' },
         tanggal: { gte: rangeStart, lte: rangeEnd },
       },
-      select: { nominal: true },
+      select: { nominal: true, metode: true, isVoid: true },
     }),
   ])
 
@@ -423,7 +430,9 @@ export async function computePeriodMetrics(
     biayaAlokasi += Math.round(rec.alokasiHarian * overlapDays)
   }
 
-  const uangMasuk = payments.reduce((sum, payment) => sum + Math.round(payment.nominal), 0)
+  const cashBasis = calculateCashBasisSummary(payments, approvedExpenses)
+  const uangMasuk = cashBasis.uangMasuk
+  uangKeluar = cashBasis.uangKeluar
 
   pendapatanKamar = Math.round(pendapatanKamar)
   pendapatanLain = Math.round(pendapatanLain)
@@ -470,6 +479,7 @@ export async function computePeriodMetrics(
     labaOperasional: kpis.labaOperasional,
     labaKas: kpis.labaKas,
     uangMasuk,
+    uangMasukByMethod: cashBasis.uangMasukByMethod,
     uangKeluar,
     posisiKas: kpis.labaKas,
   }

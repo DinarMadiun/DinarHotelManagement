@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { GET as getReport } from '@/app/api/laporan/route'
 import { authorizeApi } from '@/lib/api-utils'
 import { createAuditLog } from '@/lib/audit'
+import { buildDailyReportCsv, financialExportGate } from '@/lib/report-export'
 import {
   FINANCIAL_LOCKED_MESSAGE,
   FINANCIAL_UNLOCK_COOKIE,
@@ -17,12 +18,12 @@ export async function GET(request: NextRequest) {
     auth.user,
     request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
   )
-  if (!unlocked) {
-    return NextResponse.json({ error: FINANCIAL_LOCKED_MESSAGE }, { status: 403 })
-  }
-  if (!can(auth.user, 'laporan.read')) {
-    return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 })
-  }
+  const gate = financialExportGate(
+    unlocked,
+    can(auth.user, 'laporan.read'),
+    FINANCIAL_LOCKED_MESSAGE
+  )
+  if (gate) return gate
 
   const reportResponse = await getReport(request)
   if (!reportResponse.ok) return reportResponse
@@ -38,10 +39,7 @@ export async function GET(request: NextRequest) {
   ) {
     return NextResponse.json({ error: FINANCIAL_LOCKED_MESSAGE }, { status: 403 })
   }
-  const payload = {
-    tanggal: report.tanggal,
-    dailyFlash: report.dailyFlash,
-  }
+  const csv = buildDailyReportCsv(report)
 
   await createAuditLog({
     userId: auth.user.id,
@@ -51,10 +49,11 @@ export async function GET(request: NextRequest) {
     dataAfter: { jenis: 'DAILY' },
   })
 
-  return new NextResponse(JSON.stringify(payload), {
+  const tanggal = String(report.tanggal)
+  return new NextResponse(csv, {
     headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Content-Disposition': 'attachment; filename="laporan-harian.json"',
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="laporan-harian-${tanggal}.csv"`,
       'Cache-Control': 'no-store',
     },
   })

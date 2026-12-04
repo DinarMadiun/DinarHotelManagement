@@ -36,7 +36,12 @@ interface PeriodSummary {
   totalBiaya: number
   labaOperasional?: number
   labaKas?: number
-  okupansi?: number
+  uangMasuk: number
+  uangMasukByMethod: Record<string, number>
+  uangKeluar: number
+  kamarTersedia: number
+  kamarTerjual: number
+  okupansi: number
 }
 
 interface LaporanResponse {
@@ -232,10 +237,42 @@ export default function LaporanPage() {
               <p className="text-xs text-indigo-100 mt-1">
                 Masuk {formatRupiah(f.uangMasuk)} · Keluar {formatRupiah(f.uangKeluar)}
               </p>
+              <p className="text-xs text-indigo-100 mt-1">
+                Tunai {formatRupiah(f.uangMasukByMethod?.TUNAI ?? 0)} · Transfer{' '}
+                {formatRupiah(f.uangMasukByMethod?.TRANSFER ?? 0)}
+              </p>
             </div>
           </>
         )}
       </div>
+
+      {data.canViewProfit && (
+        <section className="grid gap-4 md:grid-cols-2">
+          {[
+            { label: 'MTD', summary: data.mtd },
+            { label: 'YTD', summary: data.ytd },
+          ].map(({ label, summary }) => {
+            const period = summary
+            return (
+              <article key={String(label)} className="rounded-xl border border-slate-200 bg-white p-5">
+                <h2 className="font-semibold text-slate-800">Arus Kas {String(label)}</h2>
+                <dl className="mt-3 grid grid-cols-2 gap-2 text-sm">
+                  <dt>Penerimaan tunai</dt>
+                  <dd className="text-right">{formatRupiah(period.uangMasukByMethod.TUNAI ?? 0)}</dd>
+                  <dt>Penerimaan transfer</dt>
+                  <dd className="text-right">{formatRupiah(period.uangMasukByMethod.TRANSFER ?? 0)}</dd>
+                  <dt>Total pengeluaran</dt>
+                  <dd className="text-right">{formatRupiah(period.uangKeluar)}</dd>
+                  <dt className="font-semibold">Laba kas</dt>
+                  <dd className="text-right font-semibold">{formatRupiah(period.labaKas ?? 0)}</dd>
+                  <dt>Okupansi</dt>
+                  <dd className="text-right">{formatPersen(period.okupansi)}</dd>
+                </dl>
+              </article>
+            )
+          })}
+        </section>
+      )}
 
       {/* MTD & YTD */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
