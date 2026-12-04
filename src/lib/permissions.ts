@@ -101,6 +101,9 @@ export const API_ROUTE_ACCESS_MATRIX = {
     GET: { permission: 'pengeluaran.read', financialKey: 'required', csrf: false },
     POST: { permission: 'pengeluaran.write', financialKey: 'optional', csrf: true },
   },
+  '/api/pengeluaran/categories': {
+    GET: { permission: 'pengeluaran.write', financialKey: 'none', csrf: false },
+  },
   '/api/pengeluaran/[id]': {
     PUT: { permission: 'pengeluaran.approve', financialKey: 'required', csrf: true },
   },

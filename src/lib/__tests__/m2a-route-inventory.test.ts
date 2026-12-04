@@ -221,6 +221,10 @@ describe('M2A API route inventory', () => {
       path.resolve(appRoot, '(dashboard)', 'pengeluaran', 'page.tsx'),
       'utf8'
     )
+    const expenseApiSource = readFileSync(
+      path.resolve(apiRoot, 'pengeluaran', 'route.ts'),
+      'utf8'
+    )
     const folioSource = readFileSync(
       path.resolve(appRoot, '(dashboard)', 'folio', 'page.tsx'),
       'utf8'
@@ -235,6 +239,20 @@ describe('M2A API route inventory', () => {
     )
     expect(expenseSource).toMatch(/if \(!financialUnlocked\)/)
     expect(expenseSource).toMatch(/JSON\.stringify\(lockedAcknowledgement\)/)
+    expect(expenseSource).toMatch(/categoryOptions\.map/)
+    expect(expenseSource).not.toMatch(/ID kategori/)
+    expect(expenseApiSource).toMatch(/projectExpenseAcknowledgement\s*\(/)
+    const categoryRoute = readFileSync(
+      path.resolve(apiRoot, 'pengeluaran', 'categories', 'route.ts'),
+      'utf8'
+    )
+    expect(
+      (API_ROUTE_ACCESS_MATRIX as Readonly<
+        Record<string, Partial<Record<ApiRouteMethod, ApiRoutePolicy>>>
+      >)['/api/pengeluaran/categories']?.GET
+    ).toEqual({ permission: 'pengeluaran.write', financialKey: 'none', csrf: false })
+    expect(categoryRoute).toMatch(/select:\s*\{\s*id:\s*true,\s*nama:\s*true\s*\}/)
+    expect(categoryRoute).not.toMatch(/nominal|pettyCash|recurringExpense|total/i)
     expect(folioSource).toMatch(/financialUnlocked && !c\.isVoid/)
     expect(propertySource).toMatch(/if \(!financialUnlocked\)/)
     expect(closeSource).toMatch(/if \(!financialUnlocked\)/)

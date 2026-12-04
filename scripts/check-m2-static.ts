@@ -14,6 +14,12 @@ type M2Inputs = {
   runbook: string
 }
 
+type ForeignKeyRule = {
+  name: string
+  onDelete: string
+  onUpdate: string
+}
+
 export type M2StaticReport = {
   counts: {
     prismaModels: number
@@ -46,6 +52,8 @@ export type M2StaticReport = {
     columns: string[]
     indexes: string[]
     constraints: string[]
+    foreignKeys: string[]
+    columnDefaults: string[]
     knownChecks: string[]
     knownPartialIndexes: string[]
   }
@@ -166,22 +174,30 @@ function parsePrismaModels(schema: string): {
   modelNames: Set<string>
   indexNames: Set<string>
   constraintNames: Set<string>
+  foreignKeyRules: Map<string, ForeignKeyRule>
+  columnDefaults: Map<string, string | null>
 } {
   const models = new Map<string, Set<string>>()
   const indexNames = new Set<string>()
   const constraintNames = new Set<string>()
+  const foreignKeyRules = new Map<string, ForeignKeyRule>()
+  const columnDefaults = new Map<string, string | null>()
   const modelBlocks = [...schema.matchAll(/^model\s+(\w+)\s*\{([\s\S]*?)^\}/gm)]
 
   for (const [, modelName, block] of modelBlocks) {
     const fields = new Set<string>()
 
     for (const line of block.split(/\r?\n/)) {
-      const field = line.match(/^\s*(\w+)\s+([A-Za-z]\w*)(?:\??\[\])?\s*(.*)$/)
+      const field = line.match(/^\s*(\w+)\s+([A-Za-z]\w*)(\?)?(\[\])?\s*(.*)$/)
       if (!field || field[1].startsWith('@@')) continue
 
-      const [, fieldName, fieldType, attributes] = field
+      const [, fieldName, fieldType, optional, , attributes] = field
       if (['String', 'Int', 'Boolean', 'Float', 'DateTime', 'Json', 'Bytes', 'BigInt', 'Decimal'].includes(fieldType)) {
         fields.add(fieldName)
+        columnDefaults.set(
+          `${modelName}.${fieldName}`,
+          parsePrismaDefault(attributes)
+        )
       }
       if (attributes.includes('@id')) constraintNames.add(`${modelName}_pkey`)
       if (attributes.includes('@unique')) {
@@ -191,9 +207,17 @@ function parsePrismaModels(schema: string): {
       }
       const relationFields = attributes.match(/fields:\s*\[([^\]]+)\]/)?.[1]
       if (attributes.includes('@relation') && relationFields) {
-        for (const [, foreignKeyField] of relationFields.matchAll(/(\w+)/g)) {
-          constraintNames.add(`${modelName}_${foreignKeyField}_fkey`)
-        }
+        const foreignKeyColumns = [...relationFields.matchAll(/(\w+)/g)].map(([, name]) => name)
+        const name = `${modelName}_${foreignKeyColumns.join('_')}_fkey`
+        const onDelete = attributes.match(/onDelete:\s*(\w+)/i)?.[1]
+          ?? (optional ? 'SetNull' : 'Restrict')
+        const onUpdate = attributes.match(/onUpdate:\s*(\w+)/i)?.[1] ?? 'Cascade'
+        constraintNames.add(name)
+        foreignKeyRules.set(name, {
+          name,
+          onDelete: normalizePrismaAction(onDelete),
+          onUpdate: normalizePrismaAction(onUpdate),
+        })
       }
     }
 
@@ -212,7 +236,100 @@ function parsePrismaModels(schema: string): {
     models.set(modelName, fields)
   }
 
-  return { models, modelNames: new Set(models.keys()), indexNames, constraintNames }
+  return {
+    models,
+    modelNames: new Set(models.keys()),
+    indexNames,
+    constraintNames,
+    foreignKeyRules,
+    columnDefaults,
+  }
+}
+
+function normalizePrismaAction(action: string): string {
+  return action.replace(/([a-z])([A-Z])/g, '$1 $2').toUpperCase()
+}
+
+function normalizeSqlDefault(value: string): string {
+  let normalized = value.trim().replace(/,\s*$/, '')
+  while (normalized.startsWith('(') && normalized.endsWith(')')) {
+    normalized = normalized.slice(1, -1).trim()
+  }
+  if (/^current_timestamp(?:\s*\(\s*\))?$/i.test(normalized)) return 'CURRENT_TIMESTAMP'
+  if (/^(true|false)$/i.test(normalized)) return normalized.toUpperCase()
+  if (/^-?\d+(?:\.\d+)?$/.test(normalized)) return normalized
+  if (normalized.startsWith("'") && normalized.endsWith("'")) return normalized
+  return normalized.toUpperCase().replace(/\s+/g, ' ')
+}
+
+function parsePrismaDefault(attributes: string): string | null {
+  const expression = attributes.match(/@default\(((?:[^()]|\([^()]*\))*)\)/)?.[1]?.trim()
+  if (!expression || /^(?:uuid|cuid|ulid|autoincrement)\(\)$/i.test(expression)) return null
+  if (/^now\(\)$/i.test(expression)) return 'CURRENT_TIMESTAMP'
+  const quotedString = expression.match(/^"(.*)"$/)
+  if (quotedString) {
+    return normalizeSqlDefault(`'${quotedString[1].replace(/'/g, "''")}'`)
+  }
+  if (/^(?:true|false|-?\d+(?:\.\d+)?)$/i.test(expression)) {
+    return normalizeSqlDefault(expression)
+  }
+  const enumValue = expression.match(/^([A-Za-z_]\w*)$/)
+  if (enumValue) return normalizeSqlDefault(`'${enumValue[1]}'`)
+  return normalizeSqlDefault(expression)
+}
+
+function parseMigrationColumnDefaults(sql: string): Map<string, string | null> {
+  const defaults = new Map<string, string | null>()
+  const setDefinition = (table: string, column: string, definition: string) => {
+    const defaultValue = definition.match(
+      /\bDEFAULT\s+((?:'(?:(?:'')|[^'])*')|"(?:[^"]|"")*"|[A-Za-z_][\w]*(?:\s*\([^)]*\))?|-?\d+(?:\.\d+)?)/i
+    )?.[1]
+    defaults.set(
+      `${table}.${column}`,
+      defaultValue === undefined ? null : normalizeSqlDefault(defaultValue)
+    )
+  }
+
+  for (const [, table, body] of sql.matchAll(/CREATE\s+TABLE\s+"([^"]+)"\s*\(([\s\S]*?)\);/gi)) {
+    for (const line of body.split(/\r?\n/)) {
+      const column = line.match(
+        /^\s*"([^"]+)"\s+(?:TEXT|BOOLEAN|INTEGER|DOUBLE\s+PRECISION|TIMESTAMP(?:\(\d+\))?)(.*?),?\s*$/i
+      )
+      if (column) setDefinition(table, column[1], column[2])
+    }
+  }
+  for (const [, table, body] of sql.matchAll(/ALTER\s+TABLE\s+"([^"]+)"([\s\S]*?);/gi)) {
+    for (const [, column, definition] of body.matchAll(/\bADD\s+COLUMN\s+"([^"]+)"\s+([^,\r\n]+)/gi)) {
+      setDefinition(table, column, definition)
+    }
+    for (const [, column, value] of body.matchAll(/\bALTER\s+COLUMN\s+"([^"]+)"\s+SET\s+DEFAULT\s+([^,\r\n]+)/gi)) {
+      defaults.set(`${table}.${column}`, normalizeSqlDefault(value))
+    }
+    for (const [, column] of body.matchAll(/\bALTER\s+COLUMN\s+"([^"]+)"\s+DROP\s+DEFAULT/gi)) {
+      defaults.set(`${table}.${column}`, null)
+    }
+  }
+  return defaults
+}
+
+function parseForeignKeyRules(sql: string): ForeignKeyRule[] {
+  const statements = [
+    ...[...sql.matchAll(/CREATE\s+TABLE\s+"([^"]+)"\s*\(([\s\S]*?)\);/gi)].map(([, , body]) => body),
+    ...[...sql.matchAll(/ALTER\s+TABLE\s+"([^"]+)"([\s\S]*?);/gi)].map(([, , body]) => body),
+  ]
+  const rules: ForeignKeyRule[] = []
+  for (const body of statements) {
+    for (const [, name, , , , deleteAction, updateAction] of body.matchAll(
+      /\bCONSTRAINT\s+"([^"]+)"\s+FOREIGN\s+KEY\s*\("([^"]+)"\)\s+REFERENCES\s+"([^"]+)"\s*\("([^"]+)"\)(?:\s+ON\s+DELETE\s+(CASCADE|RESTRICT|SET\s+NULL|SET\s+DEFAULT|NO\s+ACTION))?(?:\s+ON\s+UPDATE\s+(CASCADE|RESTRICT|SET\s+NULL|SET\s+DEFAULT|NO\s+ACTION))?/gi
+    )) {
+      rules.push({
+        name,
+        onDelete: (deleteAction ?? 'NO ACTION').toUpperCase().replace(/\s+/g, ' '),
+        onUpdate: (updateAction ?? 'NO ACTION').toUpperCase().replace(/\s+/g, ' '),
+      })
+    }
+  }
+  return rules
 }
 
 function parseCreateTables(sql: string): Map<string, Set<string>> {
@@ -302,6 +419,8 @@ export function analyzeM2Static(input: M2Inputs): M2StaticReport {
   const addedColumns = parseAddedColumns(migrationSql)
   const migrationIndexes = parseIndexes(migrationSql)
   const migrationConstraints = parseConstraints(migrationSql)
+  const migrationForeignKeyRules = parseForeignKeyRules(migrationSql)
+  const migrationColumnDefaults = parseMigrationColumnDefaults(migrationSql)
   const rollbackDrops = parseRollbackDrops(rollbackSql)
   const migrationCreatedTableColumns = [...createdTables.values()].reduce((count, columns) => count + columns.size, 0)
 
@@ -350,6 +469,21 @@ export function analyzeM2Static(input: M2Inputs): M2StaticReport {
   const missingConstraints = migrationConstraints
     .filter((constraint) => constraint.kind !== 'CHECK' && !prisma.constraintNames.has(constraint.name))
     .map((constraint) => `${constraint.kind} ${constraint.name}`)
+  const foreignKeyDrift = migrationForeignKeyRules.flatMap((rule) => {
+    const expected = prisma.foreignKeyRules.get(rule.name)
+    if (!expected) return []
+    if (expected.onDelete === rule.onDelete && expected.onUpdate === rule.onUpdate) return []
+    return [
+      `${rule.name}: schema ON DELETE ${expected.onDelete} / ON UPDATE ${expected.onUpdate}; migration ON DELETE ${rule.onDelete} / ON UPDATE ${rule.onUpdate}`,
+    ]
+  })
+  const columnDefaultDrift = [...migrationColumnDefaults].flatMap(([key, migrationDefault]) => {
+    const schemaDefault = prisma.columnDefaults.get(key)
+    if (schemaDefault === migrationDefault) return []
+    return [
+      `${key}: schema DEFAULT ${schemaDefault ?? 'none'}; migration DEFAULT ${migrationDefault ?? 'none'}`,
+    ]
+  })
 
   const indexFilter = verifySql.match(/indexname\s+IN\s*\(([\s\S]*?)\)/i)?.[1] ?? ''
   const verifyIndexes = matches(indexFilter, /'([^']+)'/g)
@@ -427,6 +561,8 @@ export function analyzeM2Static(input: M2Inputs): M2StaticReport {
       columns: sorted(missingColumns),
       indexes: sorted(missingIndexes),
       constraints: sorted(missingConstraints),
+      foreignKeys: sorted(foreignKeyDrift),
+      columnDefaults: sorted(columnDefaultDrift),
       knownChecks: sorted(knownChecks),
       knownPartialIndexes: sorted(knownPartialIndexes),
     },
@@ -476,12 +612,15 @@ function printReport(report: M2StaticReport): void {
   console.log(`Migration columns not declared in Prisma: ${schemaDrift.columns.length ? schemaDrift.columns.join(', ') : 'none'}`)
   console.log(`Migration indexes not declared in Prisma: ${schemaDrift.indexes.length ? schemaDrift.indexes.join(', ') : 'none'}`)
   console.log(`Migration constraints not declared in Prisma (excluding CHECK): ${schemaDrift.constraints.length ? schemaDrift.constraints.join(', ') : 'none'}`)
+  console.log(`Foreign-key action drift: ${schemaDrift.foreignKeys.length ? schemaDrift.foreignKeys.join('; ') : 'none'}`)
+  console.log(`Column-default drift: ${schemaDrift.columnDefaults.length ? schemaDrift.columnDefaults.join('; ') : 'none'}`)
   console.log(`Known non-modeled CHECK constraints (${schemaDrift.knownChecks.length}): ${schemaDrift.knownChecks.join(', ')}`)
   console.log(`Known non-modeled partial indexes (${schemaDrift.knownPartialIndexes.length}): ${schemaDrift.knownPartialIndexes.join(', ')}`)
   console.log(`Index inventory disagreement with verify-m2.sql: ${report.verifyIndexesMissingFromMigration.length + report.migrationIndexesMissingFromVerify.length ? [...report.verifyIndexesMissingFromMigration, ...report.migrationIndexesMissingFromVerify].join(', ') : 'none'}`)
   console.log(`CHECK inventory disagreement with verify-m2.sql: ${report.verifyChecksMissingFromMigration.length + report.migrationChecksMissingFromVerify.length ? [...report.verifyChecksMissingFromMigration, ...report.migrationChecksMissingFromVerify].join(', ') : 'none'}`)
 
-  const drift = schemaDrift.columns.length + schemaDrift.indexes.length + schemaDrift.constraints.length
+  const drift = schemaDrift.columns.length + schemaDrift.indexes.length + schemaDrift.constraints.length +
+    schemaDrift.foreignKeys.length + schemaDrift.columnDefaults.length
   const rollbackDrift = rollbackDifferences.migrationMissingFromRollback.length + rollbackDifferences.rollbackMissingFromMigration.length
   if (drift > 0 || rollbackDrift > 0 || hasM2StaticFailures(report)) {
     process.exitCode = 1
@@ -492,6 +631,8 @@ export function hasM2StaticFailures(report: M2StaticReport): boolean {
   return report.schemaDrift.columns.length > 0 ||
     report.schemaDrift.indexes.length > 0 ||
     report.schemaDrift.constraints.length > 0 ||
+    report.schemaDrift.foreignKeys.length > 0 ||
+    report.schemaDrift.columnDefaults.length > 0 ||
     !report.expectedCountsAgree.verifyIndexes ||
     !report.expectedCountsAgree.verifyAddedColumns ||
     !report.expectedCountsAgree.verifyChecks ||

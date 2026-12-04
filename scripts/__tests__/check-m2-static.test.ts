@@ -48,6 +48,51 @@ conname IN ('Existing_extra_check')
   runbook: `EXPECTED M2 ADD COLUMNS: 1\nEXPECTED M2 INDEXES: 2\nEXPECTED M2 CHECK CONSTRAINTS: 1`,
 }
 
+const foreignKeyAndDefaultFixture = {
+  schema: `
+model Parent {
+  id String @id
+  children Child[]
+}
+
+model Child {
+  id String @id
+  parentId String?
+  parent Parent? @relation(fields: [parentId], references: [id])
+  updatedAt DateTime @default(now()) @updatedAt
+}
+`,
+  migration: `
+CREATE TABLE "Parent" (
+  "id" TEXT NOT NULL,
+  CONSTRAINT "Parent_pkey" PRIMARY KEY ("id")
+);
+CREATE TABLE "Child" (
+  "id" TEXT NOT NULL,
+  "parentId" TEXT,
+  "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "Child_pkey" PRIMARY KEY ("id"),
+  CONSTRAINT "Child_parentId_fkey" FOREIGN KEY ("parentId")
+    REFERENCES "Parent"("id") ON DELETE SET NULL ON UPDATE CASCADE,
+  CONSTRAINT "Child_parentId_check" CHECK ("parentId" IS NULL OR "parentId" <> '')
+);
+`,
+  rollback: `
+DROP TABLE IF EXISTS "Child";
+DROP TABLE IF EXISTS "Parent";
+`,
+  verify: `
+\\set expected_m2_add_column_count 0
+\\set expected_m2_index_count 0
+\\set expected_m2_check_count 1
+WITH expected_columns(table_name, column_name) AS (VALUES)
+SELECT COUNT(*) FROM expected_columns
+indexname IN ()
+conname IN ('Child_parentId_check')
+`,
+  runbook: `EXPECTED M2 ADD COLUMNS: 0\nEXPECTED M2 INDEXES: 0\nEXPECTED M2 CHECK CONSTRAINTS: 1`,
+}
+
 describe('analyzeM2Static', () => {
   it('counts fixture objects and separates the supported schema exceptions', () => {
     const report = analyzeM2Static(fixture)
@@ -85,6 +130,8 @@ describe('analyzeM2Static', () => {
       columns: [],
       indexes: [],
       constraints: [],
+      foreignKeys: [],
+      columnDefaults: [],
       knownChecks: ['Existing_extra_check'],
       knownPartialIndexes: ['Existing_extra_key'],
     })
@@ -149,6 +196,28 @@ describe('analyzeM2Static', () => {
     const report = analyzeM2Static({ ...fixture, rollback })
 
     expect(report.rollbackDifferences.migrationMissingFromRollback).toContain('column:Existing.extra')
+    expect(hasM2StaticFailures(report)).toBe(true)
+  })
+
+  it('detects foreign-key action and database-default drift from the Prisma schema', () => {
+    const baseline = analyzeM2Static(foreignKeyAndDefaultFixture)
+    expect(baseline.schemaDrift.foreignKeys).toEqual([])
+    expect(baseline.schemaDrift.columnDefaults).toEqual([])
+    expect(hasM2StaticFailures(baseline)).toBe(false)
+
+    const report = analyzeM2Static({
+      ...foreignKeyAndDefaultFixture,
+      migration: foreignKeyAndDefaultFixture.migration
+        .replace('ON DELETE SET NULL ON UPDATE CASCADE', 'ON DELETE RESTRICT ON UPDATE RESTRICT')
+        .replace('DEFAULT CURRENT_TIMESTAMP', "DEFAULT '2000-01-01'"),
+    })
+
+    expect(report.schemaDrift.foreignKeys).toEqual([
+      'Child_parentId_fkey: schema ON DELETE SET NULL / ON UPDATE CASCADE; migration ON DELETE RESTRICT / ON UPDATE RESTRICT',
+    ])
+    expect(report.schemaDrift.columnDefaults).toEqual([
+      "Child.updatedAt: schema DEFAULT CURRENT_TIMESTAMP; migration DEFAULT '2000-01-01'",
+    ])
     expect(hasM2StaticFailures(report)).toBe(true)
   })
 })

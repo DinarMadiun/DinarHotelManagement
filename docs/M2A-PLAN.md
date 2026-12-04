@@ -96,7 +96,7 @@ The Kunci Keuangan gates the financial section, not daily front-desk operations.
 | `PUT /api/kamar/[id]` | Update operational room status/type fields only | Same | Financial settings/aggregates |
 | `GET /api/laporan` | Today’s room counts and `uangMasuk` per method only | Full daily/monthly reports and aggregates | Expenses, profit, cash position, expected cash, variance, accrual/USALI |
 | `GET /api/pengeluaran` | 403 generic locked response | Expense list/details, recurring items, petty cash, categories and totals | Entire response |
-| `POST /api/pengeluaran` | Write-only entry; return opaque ID and status only | Entry plus allowed detail | Lists, amounts/details, categories, totals and balances |
+| `POST /api/pengeluaran` | Write-only entry selected from a name-labelled category dropdown; return opaque ID and status only | Entry plus allowed detail | Lists, amounts/details, category details, totals and balances |
 | `PUT /api/pengeluaran/[id]` | 403 | Update/resolve expense, with audit record | Entire action |
 | `GET /api/properti` | Exactly property name, address, phone, check-in time, check-out time, and late-check-out percentage | Full settings | Bank/transfer text, tax settings, and every other financial setting |
 | `PUT /api/properti` | 403 | Edit property settings, tax, transfer/bank text; audit changes | Entire mutation |
@@ -131,7 +131,7 @@ All pages require normal authentication. Ordinary staff can use front-desk workf
 | `/kamar` | Room inventory/status/availability | Same, with authorized tariff data only if needed | Tariffs and money totals |
 | `/tamu` | Guest profile, nationality and ordinary guest fields; APOA CSV removed | Same; no APOA CSV | Identity numbers per privacy contract; CSV export removed |
 | `/tarif` | Read-only tariff list | Tariff editing and audit details | Create/edit/deactivate controls |
-| `/pengeluaran` | Write-only new expense form with opaque acknowledgement | Lists, recurring expenses, petty cash, categories and totals | Expense lists/details/amounts/totals |
+| `/pengeluaran` | Write-only new expense form with active category names and opaque acknowledgement | Lists, recurring expenses, petty cash, categories and totals | Expense lists/details/amounts/totals; locked category options contain only an ID and display name |
 | `/tutup-hari` | Today’s room counts and receipts per method; staff may close the day with a blind count and sees only `{ id, status: "CLOSED" }` | Expected cash, variance, close fields/history, reopen controls | Expected cash, variance, expenses, profit, close history |
 | `/laporan` | Today’s room counts and `uangMasuk` per method only | Full reports, aggregates and financial print/export | Expenses, `labaKas`, `posisiKas`, expected cash, variance |
 | `/properti` | Name, address, phone, check-in/out times, and late-check-out percentage only | Property settings, tax and bank/transfer text editing | Bank/transfer text, tax, and all other settings |

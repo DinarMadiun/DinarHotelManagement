@@ -33,6 +33,11 @@ interface ExpenseCategory {
   aktif: boolean
 }
 
+interface ExpenseCategoryOption {
+  id: string
+  nama: string
+}
+
 interface Expense {
   id: string
   tanggal: string
@@ -114,6 +119,7 @@ export default function PengeluaranPage() {
 
   const [expenses, setExpenses] = useState<Expense[]>([])
   const [categories, setCategories] = useState<ExpenseCategory[]>([])
+  const [categoryOptions, setCategoryOptions] = useState<ExpenseCategoryOption[]>([])
   const [recurringExpenses, setRecurringExpenses] = useState<RecurringExpense[]>([])
   const [pettyCash, setPettyCash] = useState<PettyCashEntry[]>([])
   const [pettyCashSaldo, setPettyCashSaldo] = useState(0)
@@ -183,6 +189,7 @@ export default function PengeluaranPage() {
       const cats: ExpenseCategory[] = data.categories || []
       setExpenses(data.expenses || [])
       setCategories(cats)
+      setCategoryOptions(cats.map(({ id, nama }) => ({ id, nama })))
       setRecurringExpenses(data.recurringExpenses || [])
       setPettyCash(data.pettyCash || [])
       setPettyCashSaldo(data.pettyCashSaldo ?? 0)
@@ -198,6 +205,28 @@ export default function PengeluaranPage() {
     }
   }, [filterFrom, filterTo, filterDept])
 
+  const fetchLockedCategoryOptions = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const res = await fetch('/api/pengeluaran/categories')
+      const data = await res.json()
+      if (!res.ok) {
+        setError(data.error || 'Gagal memuat kategori pengeluaran.')
+        return
+      }
+      const options: ExpenseCategoryOption[] = data.categories || []
+      setCategoryOptions(options)
+      setExpCategoryId((previous) =>
+        options.some(({ id }) => id === previous) ? previous : options[0]?.id || ''
+      )
+    } catch {
+      setError('Gagal terhubung ke server.')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       if (financialUnlocked) {
@@ -207,13 +236,14 @@ export default function PengeluaranPage() {
       }
       setExpenses([])
       setCategories([])
+      setCategoryOptions([])
       setRecurringExpenses([])
       setPettyCash([])
       setPettyCashSaldo(0)
-      setLoading(false)
+      void fetchLockedCategoryOptions()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [fetchPengeluaran, financialUnlocked])
+  }, [fetchLockedCategoryOptions, fetchPengeluaran, financialUnlocked])
 
   function notifySuccess(msg: string) {
     setSuccess(msg)
@@ -456,14 +486,23 @@ export default function PengeluaranPage() {
         <form onSubmit={handleSubmitExpense} className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
           <h2 className="font-semibold text-slate-900">Pengeluaran Baru</h2>
           <label className="block text-sm font-medium text-slate-700">
-            ID kategori
-            <input
-              type="text"
+            Kategori
+            <select
               required
               value={expCategoryId}
               onChange={(event) => setExpCategoryId(event.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-            />
+              disabled={loading || categoryOptions.length === 0}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 disabled:opacity-50"
+            >
+              <option value="" disabled>
+                {loading ? 'Memuat kategori...' : 'Pilih kategori'}
+              </option>
+              {categoryOptions.map((category) => (
+                <option key={category.id} value={category.id}>
+                  {category.nama}
+                </option>
+              ))}
+            </select>
           </label>
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block text-sm font-medium text-slate-700">

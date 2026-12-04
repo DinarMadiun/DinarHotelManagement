@@ -233,6 +233,12 @@ export function projectExpenseResponse<T>(response: T, unlocked: boolean): T | n
   return unlocked ? (stripIdentity(response) as T) : null
 }
 
+export function projectExpenseCategoryOptions(
+  categories: Array<{ id: string; nama: string }>
+): Array<{ id: string; nama: string }> {
+  return categories.map(({ id, nama }) => ({ id, nama }))
+}
+
 export function projectExpenseAcknowledgement(
   value: { id: string; status: string }
 ): { id: string; status: string } {

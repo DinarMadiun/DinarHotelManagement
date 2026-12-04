@@ -65,7 +65,7 @@ model LoginThrottle {
   failedCount   Int       @default(0)
   windowStartAt DateTime  @default(now())
   lockedUntil   DateTime?
-  updatedAt     DateTime  @updatedAt
+  updatedAt     DateTime  @default(now()) @updatedAt
 
   @@index([updatedAt])
 }
@@ -145,7 +145,7 @@ model RoomTypeTariff {
   createdById     String?
   createdBy       User?    @relation(fields: [createdById], references: [id], onDelete: SetNull)
   createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  updatedAt       DateTime @default(now()) @updatedAt
 
   @@unique([roomTypeId, berlakuSejak])
   @@index([roomTypeId, berlakuSejak(sort: Desc)])
@@ -220,7 +220,7 @@ model ImportMappingTemplate {
   createdById    String?
   createdBy      User?    @relation(fields: [createdById], references: [id], onDelete: SetNull)
   createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  updatedAt      DateTime @default(now()) @updatedAt
 }
 
 model ImportBatch {
@@ -238,7 +238,7 @@ model ImportBatch {
   status                String    @default("COMMITTED") // COMMITTED, ROLLED_BACK
   rolledBackAt          DateTime?
   rolledBackById        String?
-  rolledBackBy          User?     @relation("ImportBatchRolledBackBy", fields: [rolledBackById], references: [id])
+  rolledBackBy          User?     @relation("ImportBatchRolledBackBy", fields: [rolledBackById], references: [id], onDelete: Restrict)
   rollbackReason        String?
   createdAt             DateTime  @default(now())
 
@@ -269,7 +269,7 @@ model Guest {
   catatan            String?
   persetujuanPrivasi Boolean      @default(false)
   importBatchId      String?      // Set ONLY for newly-created guests during M7 import; NEVER set on existing matched guests
-  importBatch        ImportBatch? @relation(fields: [importBatchId], references: [id])
+  importBatch        ImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: Restrict)
   createdAt          DateTime     @default(now())
   updatedAt          DateTime     @updatedAt
 
@@ -290,11 +290,11 @@ model Kunjungan {
   bukuTamuPeriode String?      // Active reset period ('2026', '202611', 'ALL'); partial unique in SQL
   catatan         String?
   importBatchId   String?
-  importBatch     ImportBatch? @relation(fields: [importBatchId], references: [id])
+  importBatch     ImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: Restrict)
   createdById     String?
   createdBy       User?        @relation("KunjunganCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   createdAt       DateTime     @default(now())
-  updatedAt       DateTime     @updatedAt
+  updatedAt       DateTime     @default(now()) @updatedAt
 
   reservations Reservation[]
 
@@ -306,9 +306,9 @@ model Reservation {
   id              String       @id @default(uuid())
   kodeBooking     String       @unique @default(uuid())
   kunjunganId     String?
-  kunjungan       Kunjungan?   @relation(fields: [kunjunganId], references: [id])
+  kunjungan       Kunjungan?   @relation(fields: [kunjunganId], references: [id], onDelete: Restrict)
   importBatchId   String?
-  importBatch     ImportBatch? @relation(fields: [importBatchId], references: [id])
+  importBatch     ImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: Restrict)
   guestId         String
   guest           Guest        @relation(fields: [guestId], references: [id])
   roomId          String?
@@ -359,7 +359,7 @@ model Reservation {
   lateCheckOutWaivedReason String?
   lateCheckOutWaivedAt     DateTime?
   lateCheckOutWaivedById   String?
-  lateCheckOutWaivedBy     User?        @relation("LateCheckOutWaivedBy", fields: [lateCheckOutWaivedById], references: [id])
+  lateCheckOutWaivedBy     User?        @relation("LateCheckOutWaivedBy", fields: [lateCheckOutWaivedById], references: [id], onDelete: Restrict)
 
   createdById     String?
   createdBy       User?        @relation(fields: [createdById], references: [id])
@@ -380,7 +380,7 @@ model Folio {
   reservationId String       @unique
   reservation   Reservation  @relation(fields: [reservationId], references: [id])
   importBatchId String?
-  importBatch   ImportBatch? @relation(fields: [importBatchId], references: [id])
+  importBatch   ImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: Restrict)
   status        String       @default("OPEN") // OPEN, CLOSED, VOID
   totalCharge   Float        @default(0)
   totalPayment  Float        @default(0)
@@ -398,7 +398,7 @@ model SequenceCounter {
   counterKey String   // BUKU_TAMU
   periodKey  String   // YYYY, YYYYMM, or ALL
   lastValue  Int      @default(0)
-  updatedAt  DateTime @updatedAt
+  updatedAt  DateTime @default(now()) @updatedAt
 
   @@id([counterKey, periodKey])
 }
@@ -411,7 +411,7 @@ model FinancialSecurityConfig {
   lockedUntil    DateTime?
   updatedById    String?
   updatedBy      User?     @relation(fields: [updatedById], references: [id], onDelete: SetNull)
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 }
 
 model FinancialUnlockSession {
@@ -432,7 +432,7 @@ model FolioCharge {
   folioId       String
   folio         Folio        @relation(fields: [folioId], references: [id])
   importBatchId String?
-  importBatch   ImportBatch? @relation(fields: [importBatchId], references: [id])
+  importBatch   ImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: Restrict)
   tanggal       DateTime
   kategori      String       // KAMAR, LAUNDRY, MAKAN, PARKIR, MINIBAR, LAINNYA, PENYESUAIAN
   deskripsi     String
@@ -457,7 +457,7 @@ model Payment {
   folio          Folio        @relation(fields: [folioId], references: [id])
   paymentGroupId String?      // Shared UUID for multi-room allocated payments (D3, B1)
   importBatchId  String?
-  importBatch    ImportBatch? @relation(fields: [importBatchId], references: [id])
+  importBatch    ImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: Restrict)
   tanggal        DateTime
   metode         String       // TUNAI, TRANSFER, REDDOORZ, QRIS, KARTU_KREDIT, KARTU_DEBIT, DIBAYAR_OTA, DEPOSIT
   nominal        Float

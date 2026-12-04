@@ -4,6 +4,7 @@ import {
   projectDayCloseResponse,
   projectDailyCloseResponse,
   projectExpenseAcknowledgement,
+  projectExpenseCategoryOptions,
   projectExpenseResponse,
   projectFolioResponse,
   projectGuestResponse,
@@ -182,14 +183,24 @@ describe('mixed operational and financial projections', () => {
     })
   })
 
-  it('denies expense reads while locked and returns a write-only acknowledgement', () => {
+  it('lets locked expense entry select a category by name and returns only an opaque acknowledgement', () => {
     expect(projectExpenseResponse({ expenses: [{ nominal: 200 }], pettyCashSaldo: 100 }, false))
       .toBeNull()
+    const category = { id: 'opaque-category-id', nama: 'Perlengkapan', nominal: 500000 }
+    const categories = projectExpenseCategoryOptions([category])
+    expect(categories).toEqual([{ id: 'opaque-category-id', nama: 'Perlengkapan' }])
+    const selectedCategory = categories.find(({ nama }) => nama === 'Perlengkapan')
+    expect(selectedCategory?.id).toBe('opaque-category-id')
+    const expense = {
+      id: 'opaque-id',
+      status: 'RECORDED',
+      category: 'Perlengkapan',
+      nominal: 500000,
+      expenses: [{ nominal: 500000 }],
+      total: 500000,
+    }
     expect(
-      projectExpenseAcknowledgement({
-        id: 'opaque-id',
-        status: 'RECORDED',
-      })
+      projectExpenseAcknowledgement(expense)
     ).toEqual({ id: 'opaque-id', status: 'RECORDED' })
   })
 })
