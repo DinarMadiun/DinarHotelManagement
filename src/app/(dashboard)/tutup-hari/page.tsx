@@ -1,8 +1,9 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Moon, Lock, Unlock, AlertTriangle, CheckCircle2 } from 'lucide-react'
 import { formatRupiah, formatTanggalPendek, formatPersen } from '@/lib/format'
+import { useFinancialKey } from '@/components/FinancialKeyContext'
 
 interface PreviewData {
   tanggal: string
@@ -26,6 +27,7 @@ interface PreviewData {
   uangMasuk: number
   uangKeluar: number
   posisiKas: number
+  uangMasukByMethod?: Record<string, number>
 }
 
 interface PendingCheckout {
@@ -50,6 +52,7 @@ interface HistoryItem {
 }
 
 export default function TutupHariPage() {
+  const { unlocked: financialUnlocked } = useFinancialKey()
   const [tanggal, setTanggal] = useState(new Date().toISOString().slice(0, 10))
   const [preview, setPreview] = useState<PreviewData | null>(null)
   const [pendingCheckOuts, setPendingCheckOuts] = useState<PendingCheckout[]>([])
@@ -57,22 +60,32 @@ export default function TutupHariPage() {
   const [loading, setLoading] = useState(true)
   const [processing, setProcessing] = useState(false)
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+  const [lockedAcknowledgement, setLockedAcknowledgement] = useState<{
+    id: string
+    status: 'CLOSED'
+  } | null>(null)
 
-  async function loadData(tgl: string) {
-    setLoading(true)
+  const loadData = useCallback(async (tgl: string, showLoading = true) => {
+    if (showLoading) setLoading(true)
     const res = await fetch(`/api/tutup-hari?tanggal=${tgl}`)
     if (res.ok) {
       const data = await res.json()
+      if (!financialUnlocked && typeof data.tanggal === 'string') {
+        setTanggal(data.tanggal)
+      }
       setPreview(data.preview)
       setPendingCheckOuts(data.pendingCheckOuts || [])
       setHistory(data.history || [])
     }
     setLoading(false)
-  }
+  }, [financialUnlocked])
 
   useEffect(() => {
-    loadData(tanggal)
-  }, [tanggal])
+    async function loadCurrentDay() {
+      await loadData(tanggal, false)
+    }
+    void loadCurrentDay()
+  }, [loadData, tanggal])
 
   async function handleCloseDay() {
     setProcessing(true)
@@ -85,6 +98,11 @@ export default function TutupHariPage() {
     const data = await res.json()
     if (!res.ok) {
       setMsg({ type: 'err', text: data.error || 'Gagal menutup hari bisnis' })
+    } else if (!financialUnlocked) {
+      setLockedAcknowledgement({ id: data.id, status: data.status })
+      setPreview((current) =>
+        current ? { ...current, status: data.status } : current
+      )
     } else {
       setMsg({ type: 'ok', text: `Hari bisnis ${tanggal} berhasil ditutup & dikunci.` })
       await loadData(tanggal)
@@ -112,6 +130,82 @@ export default function TutupHariPage() {
     setProcessing(false)
   }
 
+  if (!financialUnlocked) {
+    const receipts = preview?.uangMasukByMethod ?? {}
+    return (
+      <div className="mx-auto max-w-3xl space-y-6">
+        <header>
+          <h1 className="text-2xl font-bold text-slate-900">Tutup Hari</h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Data rekonsiliasi rinci tidak tersedia saat Kunci Keuangan terkunci.
+          </p>
+        </header>
+        {msg?.type === 'err' && (
+          <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+            {msg.text}
+          </p>
+        )}
+        {loading || !preview ? (
+          <div className="rounded-xl border border-slate-200 bg-white p-6 text-slate-500">
+            Memuat ringkasan operasional hari ini...
+          </div>
+        ) : (
+          <>
+            <section className="grid gap-4 sm:grid-cols-2">
+              <div className="rounded-xl border border-slate-200 bg-white p-5">
+                <p className="text-sm text-slate-500">Kamar tersedia</p>
+                <p className="mt-1 text-2xl font-bold">{preview.kamarTersedia}</p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-white p-5">
+                <p className="text-sm text-slate-500">Kamar terjual</p>
+                <p className="mt-1 text-2xl font-bold">{preview.kamarTerjual}</p>
+              </div>
+            </section>
+            <section className="rounded-xl border border-slate-200 bg-white p-5">
+              <h2 className="font-semibold text-slate-800">
+                Penerimaan Hari Ini per Metode
+              </h2>
+              <ul className="mt-3 divide-y divide-slate-100">
+                {Object.entries(receipts).map(([method, amount]) => (
+                  <li key={method} className="flex justify-between gap-4 py-2 text-sm">
+                    <span>{method.replace(/_/g, ' ')}</span>
+                    <span className="font-semibold">{formatRupiah(amount)}</span>
+                  </li>
+                ))}
+                {Object.keys(receipts).length === 0 && (
+                  <li className="py-2 text-sm text-slate-500">
+                    Belum ada penerimaan tercatat.
+                  </li>
+                )}
+              </ul>
+            </section>
+            {lockedAcknowledgement && (
+              <pre className="overflow-x-auto rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+                {JSON.stringify(lockedAcknowledgement)}
+              </pre>
+            )}
+            {preview.status === 'OPEN' && (
+              <button
+                type="button"
+                disabled={processing}
+                onClick={handleCloseDay}
+                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white disabled:opacity-50"
+              >
+                <Lock className="h-4 w-4" />
+                {processing ? 'Memproses...' : 'Tutup Hari Sekarang'}
+              </button>
+            )}
+            {preview.status === 'CLOSED' && (
+              <p className="rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-700">
+                Hari ini sudah ditutup.
+              </p>
+            )}
+          </>
+        )}
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -122,7 +216,10 @@ export default function TutupHariPage() {
         <input
           type="date"
           value={tanggal}
-          onChange={(e) => setTanggal(e.target.value)}
+          onChange={(e) => {
+            setLoading(true)
+            setTanggal(e.target.value)
+          }}
           className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
         />
       </div>

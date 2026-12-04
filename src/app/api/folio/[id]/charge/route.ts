@@ -4,15 +4,29 @@ import { authorizeApi, handleApiError } from '@/lib/api-utils'
 import { createAuditLog } from '@/lib/audit'
 import { calculateTaxAndService } from '@/lib/calculations'
 import { HttpError, getActiveTaxConfig, recalculateFolio } from '@/lib/reservasi-folio'
+import { requireSameOrigin } from '@/lib/csrf'
+import { projectFolioResponse } from '@/lib/financial-fields'
+import {
+  FINANCIAL_LOCKED_MESSAGE,
+  FINANCIAL_UNLOCK_COOKIE,
+  isFinancialUnlocked,
+} from '@/lib/financial-unlock'
 
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const csrfError = requireSameOrigin(request)
+  if (csrfError) return csrfError
+
   const auth = await authorizeApi('folio.write')
   if (auth.error) return auth.error
 
   try {
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
     const { id } = await params
     const body = await request.json()
     const { kategori, deskripsi, nominal, tanggal } = body
@@ -92,7 +106,10 @@ export async function POST(
       keterangan: `Menambah biaya ${result.charge.kategori}: ${result.charge.deskripsi}`,
     })
 
-    return NextResponse.json(result, { status: 201 })
+    return NextResponse.json(
+      projectFolioResponse(result, unlocked),
+      { status: 201 }
+    )
   } catch (err) {
     return handleApiError(err, 'POST /api/folio/[id]/charge')
   }
@@ -102,10 +119,23 @@ export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const csrfError = requireSameOrigin(request)
+  if (csrfError) return csrfError
+
   const auth = await authorizeApi('folio.void')
   if (auth.error) return auth.error
 
   try {
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
+    if (!unlocked) {
+      return NextResponse.json(
+        { error: FINANCIAL_LOCKED_MESSAGE },
+        { status: 403 }
+      )
+    }
     const { id } = await params
     const body = await request.json()
     const { chargeId, alasanVoid } = body
@@ -161,7 +191,9 @@ export async function PUT(
       keterangan: `Void biaya folio (${result.existingCharge.deskripsi}): ${trimmedReason}`,
     })
 
-    return NextResponse.json({ charge: result.charge, folio: result.folio })
+    return NextResponse.json(
+      projectFolioResponse({ charge: result.charge, folio: result.folio }, true)
+    )
   } catch (err) {
     if (err instanceof HttpError) {
       return NextResponse.json({ error: err.message }, { status: err.status })

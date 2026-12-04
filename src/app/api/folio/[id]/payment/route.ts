@@ -3,15 +3,29 @@ import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
 import { createAuditLog } from '@/lib/audit'
 import { HttpError, recalculateFolio } from '@/lib/reservasi-folio'
+import { requireSameOrigin } from '@/lib/csrf'
+import { projectFolioResponse } from '@/lib/financial-fields'
+import {
+  FINANCIAL_LOCKED_MESSAGE,
+  FINANCIAL_UNLOCK_COOKIE,
+  isFinancialUnlocked,
+} from '@/lib/financial-unlock'
 
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const csrfError = requireSameOrigin(request)
+  if (csrfError) return csrfError
+
   const auth = await authorizeApi('folio.write')
   if (auth.error) return auth.error
 
   try {
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
     const { id } = await params
     const body = await request.json()
     const { metode, nominal, keterangan, nomorReferensi, tanggal } = body
@@ -78,7 +92,10 @@ export async function POST(
       keterangan: `Mencatat pembayaran ${result.payment.metode} sebesar Rp ${result.payment.nominal}`,
     })
 
-    return NextResponse.json(result, { status: 201 })
+    return NextResponse.json(
+      projectFolioResponse(result, unlocked),
+      { status: 201 }
+    )
   } catch (err) {
     return handleApiError(err, 'POST /api/folio/[id]/payment')
   }
@@ -88,10 +105,23 @@ export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const csrfError = requireSameOrigin(request)
+  if (csrfError) return csrfError
+
   const auth = await authorizeApi('folio.void')
   if (auth.error) return auth.error
 
   try {
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
+    if (!unlocked) {
+      return NextResponse.json(
+        { error: FINANCIAL_LOCKED_MESSAGE },
+        { status: 403 }
+      )
+    }
     const { id } = await params
     const body = await request.json()
     const { paymentId, alasanVoid } = body
@@ -148,7 +178,9 @@ export async function PUT(
       keterangan: `Void pembayaran (${result.existingPayment.metode}): ${trimmedReason}`,
     })
 
-    return NextResponse.json({ payment: result.payment, folio: result.folio })
+    return NextResponse.json(
+      projectFolioResponse({ payment: result.payment, folio: result.folio }, true)
+    )
   } catch (err) {
     if (err instanceof HttpError) {
       return NextResponse.json({ error: err.message }, { status: err.status })

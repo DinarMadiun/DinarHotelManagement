@@ -2,6 +2,15 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
 import { createAuditLog } from '@/lib/audit'
+import { requireSameOrigin } from '@/lib/csrf'
+import {
+  projectReservationResponse,
+  projectRoomResponse,
+} from '@/lib/financial-fields'
+import {
+  FINANCIAL_UNLOCK_COOKIE,
+  isFinancialUnlocked,
+} from '@/lib/financial-unlock'
 import { hitungJumlahMalam } from '@/lib/format'
 import { validateGuestAddress } from '@/lib/guest-validation'
 import { calculateTaxAndService } from '@/lib/calculations'
@@ -20,6 +29,10 @@ export async function GET(request: NextRequest) {
   if (auth.error) return auth.error
 
   try {
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
     const { searchParams } = new URL(request.url)
     const checkAvailability = searchParams.get('checkAvailability')
 
@@ -64,7 +77,7 @@ export async function GET(request: NextRequest) {
         orderBy: { nomor: 'asc' },
       })
 
-      return NextResponse.json({ rooms })
+      return NextResponse.json(projectRoomResponse({ rooms }, unlocked))
     }
 
     const status = searchParams.get('status')
@@ -111,17 +124,26 @@ export async function GET(request: NextRequest) {
       guest: maskGuestIdentity(res.guest),
     }))
 
-    return NextResponse.json({ reservations: sanitized })
+    return NextResponse.json(
+      projectReservationResponse({ reservations: sanitized }, unlocked)
+    )
   } catch (err) {
     return handleApiError(err, 'GET /api/reservasi')
   }
 }
 
 export async function POST(request: NextRequest) {
+  const csrfError = requireSameOrigin(request)
+  if (csrfError) return csrfError
+
   const auth = await authorizeApi('reservasi.write')
   if (auth.error) return auth.error
 
   try {
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
     const body = await request.json()
     const {
       guestId,
@@ -400,14 +422,14 @@ export async function POST(request: NextRequest) {
     })
 
     return NextResponse.json(
-      {
+      projectReservationResponse({
         reservation: {
           ...result.reservation,
           guest: maskGuestIdentity(result.reservation.guest),
           folio: result.folio,
         },
         folio: result.folio,
-      },
+      }, unlocked),
       { status: 201 }
     )
   } catch (err) {

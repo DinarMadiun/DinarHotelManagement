@@ -9,5 +9,5 @@ export default async function HomePage() {
   if (user.mustChangePassword) {
     redirect('/ganti-password')
   }
-  redirect('/laporan')
+  redirect('/reservasi')
 }

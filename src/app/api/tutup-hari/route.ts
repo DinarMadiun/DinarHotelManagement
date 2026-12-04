@@ -2,7 +2,17 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
 import { createAuditLog } from '@/lib/audit'
+import { requireSameOrigin } from '@/lib/csrf'
 import { calculateTaxAndService } from '@/lib/calculations'
+import {
+  projectBlindDailyClose,
+  projectDayCloseResponse,
+} from '@/lib/financial-fields'
+import {
+  FINANCIAL_LOCKED_MESSAGE,
+  FINANCIAL_UNLOCK_COOKIE,
+  isFinancialUnlocked,
+} from '@/lib/financial-unlock'
 import {
   computeDailyMetrics,
   getDayBounds,
@@ -14,16 +24,21 @@ const USER_PUBLIC_SELECT = {
   id: true,
   nama: true,
   username: true,
-  role: true,
 }
 
 export async function GET(request: NextRequest) {
-  const { error } = await authorizeApi('tutup-hari.read')
-  if (error) return error
+  const auth = await authorizeApi('tutup-hari.read')
+  if (auth.error) return auth.error
 
   try {
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
     const { searchParams } = new URL(request.url)
-    const tanggal = (searchParams.get('tanggal') || getTodayWIB()).slice(0, 10)
+    const tanggal = (
+      unlocked ? searchParams.get('tanggal') || getTodayWIB() : getTodayWIB()
+    ).slice(0, 10)
 
     if (!isValidDateStr(tanggal)) {
       return NextResponse.json(
@@ -34,7 +49,7 @@ export async function GET(request: NextRequest) {
 
     const { dayStart, dayEnd } = getDayBounds(tanggal)
 
-    const [history, existingClose, previewMetrics, pendingCheckOuts] =
+    const [history, existingClose, previewMetrics, pendingCheckOuts, payments] =
       await Promise.all([
         prisma.dailyClose.findMany({
           orderBy: { tanggalBisnis: 'desc' },
@@ -70,28 +85,54 @@ export async function GET(request: NextRequest) {
           },
           orderBy: { tanggalCheckOut: 'asc' },
         }),
+        prisma.payment.groupBy({
+          by: ['metode'],
+          where: {
+            isVoid: false,
+            metode: { not: 'DIBAYAR_OTA' },
+            tanggal: { gte: dayStart, lte: dayEnd },
+          },
+          _sum: { nominal: true },
+        }),
       ])
 
-    return NextResponse.json({
+    const uangMasukByMethod = Object.fromEntries(
+      payments.map((payment) => [
+        payment.metode,
+        Math.round(payment._sum.nominal ?? 0),
+      ])
+    )
+    return NextResponse.json(projectDayCloseResponse({
       tanggal,
       history,
       preview: {
         ...previewMetrics,
+        uangMasukByMethod,
         status: existingClose?.status ?? 'OPEN',
-        dailyClose: existingClose ?? null,
+        dailyClose:
+          existingClose?.status === 'CLOSED' || unlocked
+            ? existingClose
+            : null,
       },
       pendingCheckOuts,
-    })
+    }, unlocked))
   } catch (err) {
     return handleApiError(err, 'GET /api/tutup-hari')
   }
 }
 
 export async function POST(request: NextRequest) {
+  const csrfError = requireSameOrigin(request)
+  if (csrfError) return csrfError
+
   const { user, error } = await authorizeApi('tutup-hari.write')
   if (error) return error
 
   try {
+    const unlocked = await isFinancialUnlocked(
+      user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
     const body = await request.json()
     const action = typeof body.action === 'string' ? body.action : 'CLOSE'
     const tanggal = (
@@ -110,6 +151,12 @@ export async function POST(request: NextRequest) {
     const { dayStart, dayEnd } = getDayBounds(tanggal)
 
     if (action === 'REOPEN') {
+      if (!unlocked) {
+        return NextResponse.json(
+          { error: FINANCIAL_LOCKED_MESSAGE },
+          { status: 403 }
+        )
+      }
       const reopenAuth = await authorizeApi('tutup-hari.reopen')
       if (reopenAuth.error) return reopenAuth.error
 
@@ -349,7 +396,13 @@ export async function POST(request: NextRequest) {
       keterangan: `Tutup hari bisnis ${tanggal} (${postedChargesCount} tagihan kamar diposting)`,
     })
 
-    return NextResponse.json({ dailyClose, postedChargesCount })
+    if (!unlocked) {
+      return NextResponse.json(projectBlindDailyClose(dailyClose), { status: 201 })
+    }
+    return NextResponse.json(
+      { dailyClose, postedChargesCount },
+      { status: 201 }
+    )
   } catch (err) {
     return handleApiError(err, 'POST /api/tutup-hari')
   }

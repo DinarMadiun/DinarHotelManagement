@@ -13,15 +13,13 @@ import {
   Users,
 } from 'lucide-react'
 import { formatTanggalPendek } from '@/lib/format'
-
-type UserRole = 'OWNER' | 'MANAJER' | 'RESEPSIONIS' | 'ADMIN_KEUANGAN'
+import { useFinancialKey } from '@/components/FinancialKeyContext'
 
 interface UserItem {
   id: string
   username: string
   email: string | null
   nama: string
-  role: UserRole
   aktif: boolean
   createdAt: string
 }
@@ -32,7 +30,6 @@ interface AuditLogItem {
   user: {
     nama: string
     username: string
-    role: string
   } | null
   aksi: string
   entitas: string
@@ -40,13 +37,6 @@ interface AuditLogItem {
   keterangan: string | null
   createdAt: string
 }
-
-const ROLE_OPTIONS: { value: UserRole; label: string }[] = [
-  { value: 'OWNER', label: 'Owner' },
-  { value: 'MANAJER', label: 'Manajer' },
-  { value: 'RESEPSIONIS', label: 'Resepsionis' },
-  { value: 'ADMIN_KEUANGAN', label: 'Admin Keuangan' },
-]
 
 const AKSI_OPTIONS = [
   'CREATE',
@@ -78,21 +68,6 @@ const ENTITAS_OPTIONS = [
   'PettyCash',
 ]
 
-function getRoleBadgeClass(role: string): string {
-  switch (role) {
-    case 'OWNER':
-      return 'bg-purple-100 text-purple-800'
-    case 'MANAJER':
-      return 'bg-indigo-100 text-indigo-800'
-    case 'ADMIN_KEUANGAN':
-      return 'bg-emerald-100 text-emerald-800'
-    case 'RESEPSIONIS':
-      return 'bg-sky-100 text-sky-800'
-    default:
-      return 'bg-slate-100 text-slate-700'
-  }
-}
-
 function getAksiBadgeClass(aksi: string): string {
   switch (aksi) {
     case 'CREATE':
@@ -119,6 +94,7 @@ function formatJam(dateStr: string): string {
 }
 
 export default function UsersAndAuditPage() {
+  const { unlocked: financialUnlocked, loading: keyLoading } = useFinancialKey()
   const [activeTab, setActiveTab] = useState<'users' | 'audit'>('users')
 
   // State Tab 1: Pengguna
@@ -135,7 +111,6 @@ export default function UsersAndAuditPage() {
   const [formUsername, setFormUsername] = useState('')
   const [formEmail, setFormEmail] = useState('')
   const [formPassword, setFormPassword] = useState('')
-  const [formRole, setFormRole] = useState<UserRole>('RESEPSIONIS')
   const [submittingUser, setSubmittingUser] = useState(false)
 
   // State Tab 2: Audit Log
@@ -186,14 +161,29 @@ export default function UsersAndAuditPage() {
   }, [])
 
   useEffect(() => {
-    fetchUsers()
-  }, [fetchUsers])
+    const timer = window.setTimeout(() => {
+      if (keyLoading) return
+      if (financialUnlocked) {
+        void fetchUsers()
+        return
+      }
+      setUsers([])
+      setLogs([])
+      setLoadingUsers(false)
+      setUserError('')
+      setAuditError('')
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [fetchUsers, financialUnlocked, keyLoading])
 
   useEffect(() => {
-    if (activeTab === 'audit') {
-      fetchAudit(filterAksi, filterEntitas)
-    }
-  }, [activeTab, filterAksi, filterEntitas, fetchAudit])
+    const timer = window.setTimeout(() => {
+      if (!keyLoading && financialUnlocked && activeTab === 'audit') {
+        void fetchAudit(filterAksi, filterEntitas)
+      }
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [activeTab, filterAksi, filterEntitas, fetchAudit, financialUnlocked, keyLoading])
 
   async function handleAddUser(e: React.FormEvent) {
     e.preventDefault()
@@ -209,7 +199,6 @@ export default function UsersAndAuditPage() {
           username: formUsername,
           email: formEmail || undefined,
           password: formPassword,
-          role: formRole,
         }),
       })
       const data = await res.json()
@@ -226,7 +215,6 @@ export default function UsersAndAuditPage() {
       setFormUsername('')
       setFormEmail('')
       setFormPassword('')
-      setFormRole('RESEPSIONIS')
       setUserFeedback({
         type: 'success',
         text: `Pengguna ${data.user?.username ?? ''} berhasil ditambahkan.`,
@@ -277,6 +265,17 @@ export default function UsersAndAuditPage() {
     } finally {
       setTogglingId(null)
     }
+  }
+
+  if (keyLoading || !financialUnlocked) {
+    return (
+      <section className="mx-auto max-w-3xl rounded-xl border border-amber-200 bg-amber-50 p-6">
+        <h1 className="text-xl font-semibold text-slate-900">Pengguna &amp; Audit Log</h1>
+        <p className="mt-2 text-sm text-slate-700">
+          Bagian ini tidak tersedia saat Kunci Keuangan terkunci.
+        </p>
+      </section>
+    )
   }
 
   return (
@@ -380,7 +379,6 @@ export default function UsersAndAuditPage() {
                       <tr>
                         <th className="px-5 py-3 font-semibold">Nama</th>
                         <th className="px-5 py-3 font-semibold">Username</th>
-                        <th className="px-5 py-3 font-semibold">Role</th>
                         <th className="px-5 py-3 font-semibold">Status</th>
                         <th className="px-5 py-3 font-semibold text-right">Aksi</th>
                       </tr>
@@ -396,15 +394,6 @@ export default function UsersAndAuditPage() {
                           </td>
                           <td className="px-5 py-3 text-slate-700 font-mono text-xs">
                             {u.username}
-                          </td>
-                          <td className="px-5 py-3">
-                            <span
-                              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${getRoleBadgeClass(
-                                u.role
-                              )}`}
-                            >
-                              {u.role.replace('_', ' ')}
-                            </span>
                           </td>
                           <td className="px-5 py-3">
                             {u.aktif ? (
@@ -513,23 +502,6 @@ export default function UsersAndAuditPage() {
                   />
                 </div>
 
-                <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">
-                    Role <span className="text-red-500">*</span>
-                  </label>
-                  <select
-                    value={formRole}
-                    onChange={(e) => setFormRole(e.target.value as UserRole)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  >
-                    {ROLE_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
                 <button
                   type="submit"
                   disabled={submittingUser}
@@ -540,7 +512,7 @@ export default function UsersAndAuditPage() {
                 </button>
 
                 <p className="text-xs text-slate-500">
-                  Catatan: Penambahan dan perubahan status akun hanya diizinkan untuk role Owner.
+                  Semua akun baru menggunakan akses staf yang sama.
                 </p>
               </form>
             </section>

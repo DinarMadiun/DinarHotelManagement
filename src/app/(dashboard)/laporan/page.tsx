@@ -1,8 +1,10 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { BarChart3, Download, Printer, TrendingUp, Wallet, BedDouble } from 'lucide-react'
+import Link from 'next/link'
+import { BarChart3, Printer, TrendingUp, Wallet, BedDouble } from 'lucide-react'
 import { formatRupiah, formatPersen } from '@/lib/format'
+import { useFinancialKey } from '@/components/FinancialKeyContext'
 
 interface DailyFlash {
   tanggal: string
@@ -25,6 +27,7 @@ interface DailyFlash {
   uangMasuk: number
   uangKeluar: number
   posisiKas: number
+  uangMasukByMethod?: Record<string, number>
   isClosed?: boolean
 }
 
@@ -60,13 +63,14 @@ interface LaporanResponse {
 }
 
 export default function LaporanPage() {
+  const { unlocked: financialUnlocked, loading: keyLoading } = useFinancialKey()
   const [tanggal, setTanggal] = useState(new Date().toISOString().slice(0, 10))
   const [bulan, setBulan] = useState(new Date().toISOString().slice(0, 7))
   const [data, setData] = useState<LaporanResponse | null>(null)
   const [loading, setLoading] = useState(true)
 
-  async function loadReport(tgl: string, bln: string) {
-    setLoading(true)
+  async function loadReport(tgl: string, bln: string, showLoading = true) {
+    if (showLoading) setLoading(true)
     const res = await fetch(`/api/laporan?tanggal=${tgl}&bulan=${bln}`)
     if (res.ok) {
       setData(await res.json())
@@ -75,45 +79,52 @@ export default function LaporanPage() {
   }
 
   useEffect(() => {
-    loadReport(tanggal, bulan)
+    async function loadCurrentReport() {
+      await loadReport(tanggal, bulan, false)
+    }
+    void loadCurrentReport()
   }, [tanggal, bulan])
 
-  function exportCsv() {
-    if (!data) return
-    const f = data.dailyFlash
-    const rows = [
-      ['Laporan Daily Flash Hotel', data.tanggal],
-      ['Kamar Tersedia', f.kamarTersedia],
-      ['Kamar Terjual', f.kamarTerjual],
-      ['Okupansi (%)', f.okupansi],
-      ['ADR', f.adr],
-      ['RevPAR', f.revpar],
-      ['Pendapatan Kamar', f.pendapatanKamar],
-      ['Pendapatan Lain', f.pendapatanLain],
-      ['Total Pendapatan', f.totalPendapatan],
-      ['Pajak Daerah (Titipan)', f.totalPajak],
-      ['Service Charge', f.totalServiceCharge],
-      ['Biaya Operasional', f.biayaOperasional],
-      ['Alokasi Biaya Berulang', f.biayaAlokasi],
-      ['Komisi OTA', f.komisiOta],
-      ['Total Biaya', f.totalBiaya],
-    ]
-    if (data.canViewProfit) {
-      rows.push(['Laba Operasional Harian', f.labaOperasional ?? 0])
-      rows.push(['Laba Kas Harian', f.labaKas ?? 0])
-    }
-    const csv = rows.map((r) => r.join(',')).join('\n')
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `daily-flash-${data.tanggal}.csv`
-    a.click()
-    URL.revokeObjectURL(url)
+  if (loading || keyLoading || !data) {
+    return <div className="p-6 text-slate-500">Memuat Daily Flash Report...</div>
   }
 
-  if (loading || !data) {
-    return <div className="p-6 text-slate-500">Memuat Daily Flash Report...</div>
+  if (!financialUnlocked) {
+    const receipts = data.dailyFlash.uangMasukByMethod ?? {}
+    return (
+      <div className="space-y-6">
+        <header>
+          <h1 className="text-2xl font-bold text-slate-900">Ringkasan Operasional Hari Ini</h1>
+          <p className="mt-1 text-sm text-slate-500">
+            Data keuangan terperinci tidak tersedia saat Kunci Keuangan terkunci.
+          </p>
+        </header>
+        <section className="grid gap-4 sm:grid-cols-2">
+          <div className="rounded-xl border border-slate-200 bg-white p-5">
+            <h2 className="text-sm font-medium text-slate-500">Kamar tersedia</h2>
+            <p className="mt-1 text-2xl font-bold">{data.dailyFlash.kamarTersedia}</p>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-5">
+            <h2 className="text-sm font-medium text-slate-500">Kamar terjual</h2>
+            <p className="mt-1 text-2xl font-bold">{data.dailyFlash.kamarTerjual}</p>
+          </div>
+        </section>
+        <section className="rounded-xl border border-slate-200 bg-white p-5">
+          <h2 className="font-semibold text-slate-800">Penerimaan Hari Ini per Metode</h2>
+          <ul className="mt-3 divide-y divide-slate-100">
+            {Object.entries(receipts).map(([method, amount]) => (
+              <li key={method} className="flex justify-between gap-4 py-2 text-sm">
+                <span>{method.replace(/_/g, ' ')}</span>
+                <span className="font-semibold">{formatRupiah(amount)}</span>
+              </li>
+            ))}
+            {Object.keys(receipts).length === 0 && (
+              <li className="py-2 text-sm text-slate-500">Belum ada penerimaan tercatat.</li>
+            )}
+          </ul>
+        </section>
+      </div>
+    )
   }
 
   const f = data.dailyFlash
@@ -138,22 +149,33 @@ export default function LaporanPage() {
           <input
             type="date"
             value={tanggal}
-            onChange={(e) => setTanggal(e.target.value)}
+            onChange={(e) => {
+              setLoading(true)
+              setTanggal(e.target.value)
+            }}
             className="px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
           />
           <input
             type="month"
             value={bulan}
-            onChange={(e) => setBulan(e.target.value)}
+            onChange={(e) => {
+              setLoading(true)
+              setBulan(e.target.value)
+            }}
             className="px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
           />
-          <button
-            type="button"
-            onClick={exportCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg text-xs font-medium cursor-pointer"
+          <Link
+            href={`/api/exports/daily?tanggal=${encodeURIComponent(data.tanggal)}`}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium hover:bg-slate-50"
           >
-            <Download className="w-4 h-4" /> Ekspor CSV
-          </button>
+            Ekspor Harian
+          </Link>
+          <Link
+            href={`/api/exports/monthly?bulan=${encodeURIComponent(data.bulan)}`}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium hover:bg-slate-50"
+          >
+            Ekspor Bulanan
+          </Link>
           <button
             type="button"
             onClick={() => window.print()}

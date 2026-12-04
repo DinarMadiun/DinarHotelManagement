@@ -1,9 +1,11 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Receipt, Plus, Printer, CreditCard, Ban } from 'lucide-react'
 import { formatRupiah, formatTanggalPendek } from '@/lib/format'
 import { formatGuestAddress } from '@/lib/guest-validation'
+import Link from 'next/link'
+import { useFinancialKey } from '@/components/FinancialKeyContext'
 
 interface Charge {
   id: string
@@ -37,6 +39,7 @@ interface FolioItem {
   totalPayment: number
   balance: number
   reservation: {
+    kunjunganId?: string | null
     kodeBooking: string
     guest: { nama: string; telepon: string | null; alamat: string | null }
     room: { nomor: string; roomType: { nama: string } } | null
@@ -46,6 +49,7 @@ interface FolioItem {
 }
 
 export default function FolioPage() {
+  const { unlocked: financialUnlocked } = useFinancialKey()
   const [folios, setFolios] = useState<FolioItem[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [selectedFolio, setSelectedFolio] = useState<FolioItem | null>(null)
@@ -65,35 +69,41 @@ export default function FolioPage() {
     keterangan: '',
   })
 
-  async function loadFolios() {
-    setLoading(true)
+  const loadFolios = useCallback(async (showLoading = true) => {
+    if (showLoading) setLoading(true)
     const res = await fetch('/api/folio')
     if (res.ok) {
       const data = await res.json()
       const list: FolioItem[] = data.folios || []
       setFolios(list)
-      if (!selectedId && list.length > 0) {
-        setSelectedId(list[0].id)
-      }
+      setSelectedId((previous) => previous || list[0]?.id || null)
     }
     setLoading(false)
-  }
+  }, [])
 
-  async function loadDetail(id: string) {
+  const loadDetail = useCallback(async (id: string) => {
     const res = await fetch(`/api/folio/${id}`)
     if (res.ok) {
       const data = await res.json()
       setSelectedFolio(data.folio)
     }
-  }
-
-  useEffect(() => {
-    loadFolios()
   }, [])
 
   useEffect(() => {
-    if (selectedId) loadDetail(selectedId)
-  }, [selectedId])
+    async function loadInitialFolios() {
+      await loadFolios(false)
+    }
+    void loadInitialFolios()
+  }, [loadFolios])
+
+  useEffect(() => {
+    if (!selectedId) return
+    const id = selectedId
+    async function loadSelectedFolio() {
+      await loadDetail(id)
+    }
+    void loadSelectedFolio()
+  }, [loadDetail, selectedId])
 
   async function handleAddCharge(e: React.FormEvent) {
     e.preventDefault()
@@ -174,6 +184,11 @@ export default function FolioPage() {
     await Promise.all([loadDetail(selectedId), loadFolios()])
   }
 
+  const visibleCharges =
+    selectedFolio?.charges.filter((charge) => financialUnlocked || !charge.isVoid) ?? []
+  const visiblePayments =
+    selectedFolio?.payments.filter((payment) => financialUnlocked || !payment.isVoid) ?? []
+
   if (loading) return <div className="p-6 text-slate-500">Memuat data folio...</div>
 
   return (
@@ -181,7 +196,7 @@ export default function FolioPage() {
       <div className="flex justify-between items-center print:hidden">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Folio &amp; Kasir</h1>
-          <p className="text-sm text-slate-500">Tagihan tamu, biaya tambahan, multi-metode pembayaran, void &amp; kuitansi</p>
+          <p className="text-sm text-slate-500">Tagihan individual, biaya tambahan, pembayaran, dan kuitansi</p>
         </div>
       </div>
 
@@ -253,13 +268,23 @@ export default function FolioPage() {
                       Alamat Tamu: {formatGuestAddress(selectedFolio.reservation?.guest?.alamat)}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-900 text-white rounded-lg text-xs font-medium cursor-pointer print:hidden"
-                  >
-                    <Printer className="w-4 h-4" /> Cetak Kuitansi / PDF
-                  </button>
+                  {selectedFolio.reservation?.kunjunganId && (
+                    <Link
+                      href={`/kunjungan/${selectedFolio.reservation.kunjunganId}/print`}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white print:hidden"
+                    >
+                      <Printer className="w-4 h-4" /> Cetak Kuitansi / PDF
+                    </Link>
+                  )}
+                  {!selectedFolio.reservation?.kunjunganId && (
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white print:hidden"
+                    >
+                      <Printer className="w-4 h-4" /> Cetak Kuitansi / PDF
+                    </button>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-3 gap-4">
@@ -331,19 +356,19 @@ export default function FolioPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {selectedFolio.charges.map((c) => (
-                        <tr key={c.id} className={c.isVoid ? 'opacity-50 line-through bg-red-50/40' : ''}>
+                      {visibleCharges.map((c) => (
+                        <tr key={c.id} className={financialUnlocked && c.isVoid ? 'opacity-50 line-through bg-red-50/40' : ''}>
                           <td className="py-2 px-3">{formatTanggalPendek(c.tanggal)}</td>
                           <td className="py-2 px-3 font-medium">{c.kategori}</td>
                           <td className="py-2 px-3">
                             {c.deskripsi}
-                            {c.isVoid && <span className="block text-[10px] text-red-600 no-underline">VOID: {c.alasanVoid}</span>}
+                            {financialUnlocked && c.isVoid && <span className="block text-[10px] text-red-600 no-underline">VOID: {c.alasanVoid}</span>}
                           </td>
                           <td className="py-2 px-3 text-right">{formatRupiah(c.nominal)}</td>
                           <td className="py-2 px-3 text-right">{formatRupiah(c.pajak + c.serviceCharge)}</td>
                           <td className="py-2 px-3 text-right font-semibold">{formatRupiah(c.total)}</td>
                           <td className="py-2 px-3 print:hidden">
-                            {!c.isVoid && (
+                            {financialUnlocked && !c.isVoid && (
                               <button
                                 type="button"
                                 onClick={() => handleVoidCharge(c.id)}
@@ -413,17 +438,17 @@ export default function FolioPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {selectedFolio.payments.map((p) => (
-                        <tr key={p.id} className={p.isVoid ? 'opacity-50 line-through bg-red-50/40' : ''}>
+                      {visiblePayments.map((p) => (
+                        <tr key={p.id} className={financialUnlocked && p.isVoid ? 'opacity-50 line-through bg-red-50/40' : ''}>
                           <td className="py-2 px-3">{formatTanggalPendek(p.tanggal)}</td>
                           <td className="py-2 px-3 font-medium">{p.metode.replace(/_/g, ' ')}</td>
                           <td className="py-2 px-3">
                             {p.nomorReferensi || p.keterangan || '-'}
-                            {p.isVoid && <span className="block text-[10px] text-red-600">VOID: {p.alasanVoid}</span>}
+                            {financialUnlocked && p.isVoid && <span className="block text-[10px] text-red-600">VOID: {p.alasanVoid}</span>}
                           </td>
                           <td className="py-2 px-3 text-right font-semibold text-emerald-700">{formatRupiah(p.nominal)}</td>
                           <td className="py-2 px-3 print:hidden">
-                            {!p.isVoid && (
+                            {financialUnlocked && !p.isVoid && (
                               <button
                                 type="button"
                                 onClick={() => handleVoidPayment(p.id)}

@@ -1,13 +1,14 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { Users, UserPlus, Download, Search, Star, Ban, History, Edit3, X, AlertTriangle } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Users, UserPlus, Search, Star, Ban, History, Edit3, X, AlertTriangle } from 'lucide-react'
 import { formatTanggalPendek, formatRupiah } from '@/lib/format'
 import {
   MAX_GUEST_ADDRESS_LENGTH,
   formatGuestAddress,
   validateGuestAddress,
 } from '@/lib/guest-validation'
+import { useFinancialKey } from '@/components/FinancialKeyContext'
 
 interface GuestItem {
   id: string
@@ -40,9 +41,12 @@ interface GuestDetail extends GuestItem {
 }
 
 export default function TamuPage() {
+  const { unlocked: financialUnlocked } = useFinancialKey()
   const [guests, setGuests] = useState<GuestItem[]>([])
   const [loading, setLoading] = useState(true)
   const [q, setQ] = useState('')
+  const queryRef = useRef(q)
+  queryRef.current = q
   const [filterWna, setFilterWna] = useState('')
   const [showModal, setShowModal] = useState(false)
   const [editingGuest, setEditingGuest] = useState<GuestItem | null>(null)
@@ -65,10 +69,10 @@ export default function TamuPage() {
     persetujuanPrivasi: true,
   })
 
-  async function loadGuests() {
-    setLoading(true)
+  const loadGuests = useCallback(async (showLoading = true) => {
+    if (showLoading) setLoading(true)
     const params = new URLSearchParams()
-    if (q) params.set('q', q)
+    if (queryRef.current) params.set('q', queryRef.current)
     if (filterWna) params.set('kewarganegaraan', filterWna)
     const res = await fetch(`/api/tamu?${params.toString()}`)
     if (res.ok) {
@@ -76,11 +80,14 @@ export default function TamuPage() {
       setGuests(data.guests || [])
     }
     setLoading(false)
-  }
+  }, [filterWna])
 
   useEffect(() => {
-    loadGuests()
-  }, [filterWna])
+    async function loadCurrentGuests() {
+      await loadGuests(false)
+    }
+    void loadCurrentGuests()
+  }, [loadGuests])
 
   function openAddModal() {
     setEditingGuest(null)
@@ -194,31 +201,6 @@ export default function TamuPage() {
     }
   }
 
-  function exportApoaCsv() {
-    const wna = guests.filter((g) => g.kewarganegaraan === 'WNA')
-    const rows = [
-      ['Nama', 'Kewarganegaraan', 'Jenis Identitas', 'Nomor (Masked)', 'Telepon', 'Email', 'Kota/Negara Asal', 'Alamat'],
-      ...wna.map((g) => [
-        g.nama,
-        g.kewarganegaraan,
-        g.jenisIdentitas || '',
-        g.nomorIdentitas || '',
-        g.telepon || '',
-        g.email || '',
-        g.kotaAsal || '',
-        formatGuestAddress(g.alamat),
-      ]),
-    ]
-    const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n')
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `apoa-tamu-wna-${new Date().toISOString().slice(0, 10)}.csv`
-    a.click()
-    URL.revokeObjectURL(url)
-  }
-
   const totalWna = guests.filter((g) => g.kewarganegaraan === 'WNA').length
   const totalVip = guests.filter((g) => g.flagVip).length
 
@@ -227,16 +209,9 @@ export default function TamuPage() {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Data Tamu &amp; Pengunjung</h1>
-          <p className="text-sm text-slate-500">Profil tamu, perlindungan privasi (enkripsi + masking), riwayat menginap &amp; ekspor APOA</p>
+          <p className="text-sm text-slate-500">Profil tamu, perlindungan privasi (enkripsi + masking), dan riwayat menginap</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={exportApoaCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg text-xs font-medium text-slate-700 cursor-pointer"
-          >
-            <Download className="w-4 h-4" /> Ekspor WNA (APOA)
-          </button>
           <button
             type="button"
             onClick={openAddModal}
@@ -254,7 +229,7 @@ export default function TamuPage() {
           <p className="text-2xl font-bold text-slate-900 mt-1">{guests.length}</p>
         </div>
         <div className="bg-white p-4 rounded-xl border border-slate-200">
-          <p className="text-xs text-slate-500">Tamu Asing (WNA / APOA)</p>
+          <p className="text-xs text-slate-500">Tamu Asing (WNA)</p>
           <p className="text-2xl font-bold text-indigo-600 mt-1">{totalWna}</p>
         </div>
         <div className="bg-white p-4 rounded-xl border border-slate-200">
@@ -285,7 +260,10 @@ export default function TamuPage() {
         </form>
         <select
           value={filterWna}
-          onChange={(e) => setFilterWna(e.target.value)}
+          onChange={(e) => {
+            setLoading(true)
+            setFilterWna(e.target.value)
+          }}
           className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
         >
           <option value="">Semua Kewarganegaraan</option>
@@ -591,7 +569,9 @@ export default function TamuPage() {
                     </div>
                     <div className="text-right">
                       <span className="px-2 py-0.5 rounded bg-slate-100 font-medium">{r.status}</span>
-                      <p className="font-semibold mt-1">{formatRupiah(r.totalKeseluruhan)}</p>
+                      {financialUnlocked && (
+                        <p className="font-semibold mt-1">{formatRupiah(r.totalKeseluruhan)}</p>
+                      )}
                     </div>
                   </div>
                 ))}

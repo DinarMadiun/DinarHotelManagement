@@ -42,14 +42,7 @@ export default function ChangePasswordPage() {
       }
 
       setSuccess(true)
-      const role = data.user?.role
-      const target =
-        role === 'RESEPSIONIS'
-          ? '/reservasi'
-          : role === 'ADMIN_KEUANGAN'
-            ? '/pengeluaran'
-            : '/laporan'
-      router.push(target)
+      router.push('/reservasi')
       router.refresh()
     } catch {
       setError('Gagal terhubung ke server.')

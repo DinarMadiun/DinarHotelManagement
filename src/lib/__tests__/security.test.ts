@@ -118,12 +118,13 @@ describe('crypto & masking (fail-closed ENCRYPTION_KEY & rotation)', () => {
 })
 
 describe('RBAC permissions', () => {
-  it('allows OWNER everything, restricts RESEPSIONIS from profit reports', () => {
-    expect(hasPermission('OWNER', 'laporan.laba')).toBe(true)
-    expect(hasPermission('MANAJER', 'tutup-hari.reopen')).toBe(true)
-    expect(hasPermission('RESEPSIONIS', 'reservasi.write')).toBe(true)
-    expect(hasPermission('RESEPSIONIS', 'laporan.laba')).toBe(false)
-    expect(hasPermission('ADMIN_KEUANGAN', 'pengeluaran.write')).toBe(true)
-    expect(hasPermission('ADMIN_KEUANGAN', 'tutup-hari.reopen')).toBe(false)
+  it('maps all known legacy roles to the same explicit staff permissions', () => {
+    for (const role of ['OWNER', 'MANAJER', 'RESEPSIONIS', 'ADMIN_KEUANGAN']) {
+      expect(hasPermission(role, 'reservasi.write')).toBe(true)
+      expect(hasPermission(role, 'laporan.laba')).toBe(true)
+      expect(hasPermission(role, '*')).toBe(false)
+    }
+
+    expect(hasPermission('UNKNOWN', 'reservasi.write')).toBe(false)
   })
 })

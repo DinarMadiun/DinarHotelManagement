@@ -2,8 +2,16 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
 import { createAuditLog } from '@/lib/audit'
+import { requireSameOrigin } from '@/lib/csrf'
+import { projectReservationResponse } from '@/lib/financial-fields'
+import {
+  FINANCIAL_LOCKED_MESSAGE,
+  FINANCIAL_UNLOCK_COOKIE,
+  isFinancialUnlocked,
+} from '@/lib/financial-unlock'
 import { hitungJumlahMalam } from '@/lib/format'
 import { validateGuestAddress } from '@/lib/guest-validation'
+import { calculateTaxAndService } from '@/lib/calculations'
 import {
   HttpError,
   computeReservationTotals,
@@ -21,6 +29,10 @@ export async function GET(
   if (auth.error) return auth.error
 
   try {
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      _request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
     const { id } = await params
     const reservation = await prisma.reservation.findUnique({
       where: { id },
@@ -41,12 +53,12 @@ export async function GET(
       return NextResponse.json({ error: 'Reservasi tidak ditemukan' }, { status: 404 })
     }
 
-    return NextResponse.json({
+    return NextResponse.json(projectReservationResponse({
       reservation: {
         ...reservation,
         guest: maskGuestIdentity(reservation.guest),
       },
-    })
+    }, unlocked))
   } catch (err) {
     return handleApiError(err, 'GET /api/reservasi/[id]')
   }
@@ -56,13 +68,26 @@ export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const csrfError = requireSameOrigin(request)
+  if (csrfError) return csrfError
+
   const auth = await authorizeApi('reservasi.write')
   if (auth.error) return auth.error
 
   try {
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
     const { id } = await params
     const body = await request.json()
     const { action } = body
+    if (action === 'WAIVE_LATE_CHECKOUT' && !unlocked) {
+      return NextResponse.json(
+        { error: FINANCIAL_LOCKED_MESSAGE },
+        { status: 403 }
+      )
+    }
 
     if (!action) {
       return NextResponse.json({ error: 'Parameter action wajib diisi' }, { status: 400 })
@@ -79,6 +104,89 @@ export async function PUT(
 
     if (!existing) {
       return NextResponse.json({ error: 'Reservasi tidak ditemukan' }, { status: 404 })
+    }
+
+    if (action === 'WAIVE_LATE_CHECKOUT') {
+      const alasan = typeof body.alasan === 'string' ? body.alasan.trim() : ''
+      if (!alasan) {
+        return NextResponse.json(
+          { error: 'Alasan pembebasan biaya late check-out wajib diisi' },
+          { status: 400 }
+        )
+      }
+      if (!existing.lateCheckOut) {
+        return NextResponse.json(
+          { error: 'Reservasi ini tidak memiliki late check-out' },
+          { status: 400 }
+        )
+      }
+
+      const waived = await prisma.$transaction(async (tx) => {
+        if (existing.folio) {
+          const postedFee = await tx.folioCharge.findFirst({
+            where: {
+              folioId: existing.folio.id,
+              kategori: 'LATE_CHECKOUT',
+              isVoid: false,
+            },
+            select: { id: true },
+          })
+          if (postedFee) {
+            throw new HttpError(
+              'Biaya late check-out yang sudah dicatat harus di-void melalui folio',
+              400
+            )
+          }
+        }
+
+        const [property, taxConfig] = await Promise.all([
+          tx.property.findFirst({ select: { lateCheckOutPct: true } }),
+          getActiveTaxConfig(tx),
+        ])
+        const feeBase = Math.round(
+          existing.tarifPerMalam * ((property?.lateCheckOutPct ?? 10) / 100)
+        )
+        const fee = calculateTaxAndService({
+          baseAmount: feeBase,
+          pajakDaerahPct: taxConfig.pajakDaerahPct,
+          serviceChargePct: taxConfig.serviceChargePct,
+          modeHarga: taxConfig.modeHarga,
+        }).total
+        return tx.reservation.update({
+          where: { id },
+          data: {
+            lateCheckOutWaivedFee: fee,
+            lateCheckOutWaivedReason: alasan,
+            lateCheckOutWaivedAt: new Date(),
+            lateCheckOutWaivedById: auth.user.id,
+          },
+          include: {
+            guest: true,
+            room: { include: { roomType: true } },
+            ratePlan: true,
+            folio: true,
+          },
+        })
+      })
+
+      await createAuditLog({
+        userId: auth.user.id,
+        aksi: 'UPDATE',
+        entitas: 'Reservation',
+        entitasId: id,
+        dataAfter: {
+          lateCheckOutWaivedFee: waived.lateCheckOutWaivedFee,
+          lateCheckOutWaivedAt: waived.lateCheckOutWaivedAt?.toISOString(),
+          lateCheckOutWaivedById: auth.user.id,
+        },
+        keterangan: `Membebaskan biaya late check-out reservasi ${existing.kodeBooking}: ${alasan}`,
+      })
+      return NextResponse.json(
+        projectReservationResponse(
+          { reservation: { ...waived, guest: maskGuestIdentity(waived.guest) } },
+          true
+        )
+      )
     }
 
     const dataBefore = {
@@ -179,11 +287,60 @@ export async function PUT(
             })
           }
 
-          if (existing.folio) {
-            const refreshedFolio = await recalculateFolio(tx, existing.folio.id)
+          let folioId = existing.folio?.id
+          if (
+            existing.lateCheckOut &&
+            existing.lateCheckOutWaivedFee === null
+          ) {
+            if (!folioId) {
+              const folio = await tx.folio.create({
+                data: { reservationId: existing.id, status: 'OPEN' },
+              })
+              folioId = folio.id
+            }
+            const existingFee = await tx.folioCharge.findFirst({
+              where: {
+                folioId,
+                kategori: 'LATE_CHECKOUT',
+                isVoid: false,
+              },
+              select: { id: true },
+            })
+            if (!existingFee) {
+              const [property, taxConfig] = await Promise.all([
+                tx.property.findFirst({ select: { lateCheckOutPct: true } }),
+                getActiveTaxConfig(tx),
+              ])
+              const feeBase = Math.round(
+                existing.tarifPerMalam * ((property?.lateCheckOutPct ?? 10) / 100)
+              )
+              const fee = calculateTaxAndService({
+                baseAmount: feeBase,
+                pajakDaerahPct: taxConfig.pajakDaerahPct,
+                serviceChargePct: taxConfig.serviceChargePct,
+                modeHarga: taxConfig.modeHarga,
+              })
+              await tx.folioCharge.create({
+                data: {
+                  folioId,
+                  tanggal: new Date(),
+                  kategori: 'LATE_CHECKOUT',
+                  deskripsi: `Biaya late check-out ${existing.kodeBooking}`,
+                  nominal: fee.subtotal,
+                  pajak: fee.pajak,
+                  serviceCharge: fee.serviceCharge,
+                  total: fee.total,
+                  createdById: auth.user.id,
+                },
+              })
+            }
+          }
+
+          if (folioId) {
+            const refreshedFolio = await recalculateFolio(tx, folioId)
             if (refreshedFolio.balance <= 0) {
               await tx.folio.update({
-                where: { id: refreshedFolio.id },
+                where: { id: folioId },
                 data: { status: 'CLOSED' },
               })
             }
@@ -426,12 +583,12 @@ export async function PUT(
       keterangan,
     })
 
-    return NextResponse.json({
+    return NextResponse.json(projectReservationResponse({
       reservation: {
         ...updated,
         guest: maskGuestIdentity(updated.guest),
       },
-    })
+    }, unlocked))
   } catch (err) {
     if (err instanceof HttpError) {
       return NextResponse.json({ error: err.message }, { status: err.status })

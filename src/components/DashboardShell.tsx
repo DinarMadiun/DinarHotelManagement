@@ -19,25 +19,28 @@ import {
   X,
 } from 'lucide-react'
 import type { AuthUser } from '@/lib/auth'
+import {
+  FinancialKeyControl,
+  FinancialKeyProvider,
+} from '@/components/FinancialKeyContext'
 
 interface NavItem {
   href: string
   label: string
   icon: React.ComponentType<{ className?: string }>
-  roles: string[]
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { href: '/laporan', label: 'Daily Flash & Laporan', icon: BarChart3, roles: ['OWNER', 'MANAJER', 'ADMIN_KEUANGAN'] },
-  { href: '/reservasi', label: 'Reservasi & Front Desk', icon: CalendarCheck, roles: ['OWNER', 'MANAJER', 'RESEPSIONIS', 'ADMIN_KEUANGAN'] },
-  { href: '/folio', label: 'Folio & Kasir', icon: Receipt, roles: ['OWNER', 'MANAJER', 'RESEPSIONIS', 'ADMIN_KEUANGAN'] },
-  { href: '/tamu', label: 'Data Tamu', icon: Users, roles: ['OWNER', 'MANAJER', 'RESEPSIONIS', 'ADMIN_KEUANGAN'] },
-  { href: '/pengeluaran', label: 'Pengeluaran & Kas Kecil', icon: DollarSign, roles: ['OWNER', 'MANAJER', 'ADMIN_KEUANGAN', 'RESEPSIONIS'] },
-  { href: '/tutup-hari', label: 'Tutup Hari (Night Audit)', icon: Moon, roles: ['OWNER', 'MANAJER', 'ADMIN_KEUANGAN'] },
-  { href: '/kamar', label: 'Master Kamar', icon: BedDouble, roles: ['OWNER', 'MANAJER', 'RESEPSIONIS', 'ADMIN_KEUANGAN'] },
-  { href: '/tarif', label: 'Tarif & Rate Plan', icon: CreditCard, roles: ['OWNER', 'MANAJER', 'RESEPSIONIS', 'ADMIN_KEUANGAN'] },
-  { href: '/properti', label: 'Setup Properti & Pajak', icon: Building2, roles: ['OWNER', 'MANAJER'] },
-  { href: '/users', label: 'Pengguna & Audit Log', icon: ShieldCheck, roles: ['OWNER', 'MANAJER'] },
+  { href: '/laporan', label: 'Daily Flash & Laporan', icon: BarChart3 },
+  { href: '/reservasi', label: 'Reservasi & Front Desk', icon: CalendarCheck },
+  { href: '/folio', label: 'Folio & Kasir', icon: Receipt },
+  { href: '/tamu', label: 'Data Tamu', icon: Users },
+  { href: '/pengeluaran', label: 'Pengeluaran & Kas Kecil', icon: DollarSign },
+  { href: '/tutup-hari', label: 'Tutup Hari (Night Audit)', icon: Moon },
+  { href: '/kamar', label: 'Master Kamar', icon: BedDouble },
+  { href: '/tarif', label: 'Tarif & Rate Plan', icon: CreditCard },
+  { href: '/properti', label: 'Setup Properti & Pajak', icon: Building2 },
+  { href: '/users', label: 'Pengguna & Audit Log', icon: ShieldCheck },
 ]
 
 export default function DashboardShell({
@@ -51,8 +54,6 @@ export default function DashboardShell({
   const router = useRouter()
   const [sidebarOpen, setSidebarOpen] = useState(false)
 
-  const allowedNav = NAV_ITEMS.filter((item) => item.roles.includes(user.role))
-
   async function handleLogout() {
     await fetch('/api/auth/logout', { method: 'POST' })
     router.push('/login')
@@ -60,6 +61,7 @@ export default function DashboardShell({
   }
 
   return (
+    <FinancialKeyProvider>
     <div className="min-h-screen flex flex-col md:flex-row bg-slate-50">
       {/* Mobile Header */}
       <header className="md:hidden flex items-center justify-between bg-slate-900 text-white px-4 py-3 sticky top-0 z-30">
@@ -104,7 +106,7 @@ export default function DashboardShell({
         </div>
 
         <nav className="flex-1 overflow-y-auto p-3 space-y-1">
-          {allowedNav.map((item) => {
+          {NAV_ITEMS.map((item) => {
             const Icon = item.icon
             const isActive = pathname === item.href || pathname.startsWith(item.href + '/')
             return (
@@ -126,9 +128,9 @@ export default function DashboardShell({
         </nav>
 
         <div className="p-4 border-t border-slate-800 space-y-3">
+          <FinancialKeyControl />
           <div className="text-xs">
             <p className="font-semibold text-white truncate">{user.nama}</p>
-            <p className="text-slate-400">{user.role.replace('_', ' ')}</p>
           </div>
           <button
             type="button"
@@ -144,5 +146,6 @@ export default function DashboardShell({
       {/* Main Content */}
       <main className="flex-1 min-w-0 p-4 md:p-6 lg:p-8">{children}</main>
     </div>
+    </FinancialKeyProvider>
   )
 }

@@ -5,12 +5,16 @@ import {
   hashPassword,
   generateToken,
   isKnownSeedDefaultPassword,
-  UserRole,
 } from '@/lib/auth'
 import { authorizeApi } from '@/lib/api-utils'
 import { createAuditLog } from '@/lib/audit'
+import { requireSameOrigin } from '@/lib/csrf'
+import { mapLegacyRole } from '@/lib/permissions'
 
 export async function POST(request: NextRequest) {
+  const csrfError = requireSameOrigin(request)
+  if (csrfError) return csrfError
+
   const auth = await authorizeApi(undefined, { allowMustChangePassword: true })
   if (auth.error) return auth.error
 
@@ -74,11 +78,30 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    const role = mapLegacyRole(dbUser.role)
+    if (!role) {
+      return NextResponse.json(
+        { error: 'Tidak terautentikasi. Silakan login.' },
+        { status: 401 }
+      )
+    }
+
     const newPasswordHash = await hashPassword(newPassword)
-    await prisma.user.update({
-      where: { id: dbUser.id },
-      data: { passwordHash: newPasswordHash, mustChangePassword: false },
-      select: { id: true },
+    const updatedUser = await prisma.$transaction(async (tx) => {
+      const updated = await tx.user.update({
+        where: { id: dbUser.id },
+        data: {
+          passwordHash: newPasswordHash,
+          mustChangePassword: false,
+          sessionVersion: { increment: 1 },
+        },
+        select: { sessionVersion: true },
+      })
+      await tx.financialUnlockSession.updateMany({
+        where: { userId: dbUser.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      })
+      return updated
     })
 
     await createAuditLog({
@@ -93,7 +116,8 @@ export async function POST(request: NextRequest) {
       id: dbUser.id,
       username: dbUser.username,
       nama: dbUser.nama,
-      role: dbUser.role as UserRole,
+      role,
+      sessionVersion: updatedUser.sessionVersion,
       mustChangePassword: false,
     })
 
@@ -104,7 +128,7 @@ export async function POST(request: NextRequest) {
         id: dbUser.id,
         username: dbUser.username,
         nama: dbUser.nama,
-        role: dbUser.role,
+        role,
         mustChangePassword: false,
       },
     })

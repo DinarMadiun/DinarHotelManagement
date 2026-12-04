@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
-import { hasPermission } from '@/lib/auth'
+import {
+  FINANCIAL_UNLOCK_COOKIE,
+  isFinancialUnlocked,
+} from '@/lib/financial-unlock'
+import { projectReportResponse } from '@/lib/financial-fields'
 import {
   addDaysStr,
   computeDailyMetrics,
@@ -56,6 +60,25 @@ async function getFlashForDate(
   return { ...live, isClosed: false }
 }
 
+async function getMoneyReceivedByMethod(dateStr: string): Promise<Record<string, number>> {
+  const { dayStart, dayEnd } = getDayBounds(dateStr)
+  const payments = await prisma.payment.groupBy({
+    by: ['metode'],
+    where: {
+      isVoid: false,
+      metode: { not: 'DIBAYAR_OTA' },
+      tanggal: { gte: dayStart, lte: dayEnd },
+    },
+    _sum: { nominal: true },
+  })
+  return Object.fromEntries(
+    payments.map((payment) => [
+      payment.metode,
+      Math.round(payment._sum.nominal ?? 0),
+    ])
+  )
+}
+
 function stripProfitFields<T extends object>(
   obj: T,
   canViewProfit: boolean
@@ -71,22 +94,19 @@ function stripProfitFields<T extends object>(
 }
 
 export async function GET(request: NextRequest) {
-  const { user, error } = await authorizeApi('laporan.read')
-  if (error) return error
+  const auth = await authorizeApi('laporan.read')
+  if (auth.error) return auth.error
 
   try {
     const { searchParams } = new URL(request.url)
-    const canViewProfit = hasPermission(user.role, 'laporan.laba')
-    const type = searchParams.get('type')
-
-    if (type === 'profit' && !canViewProfit) {
-      return NextResponse.json(
-        { error: 'Akses ditolak. Peran Anda tidak memiliki izin melihat laporan laba.' },
-        { status: 403 }
-      )
-    }
-
-    const tanggal = (searchParams.get('tanggal') || getTodayWIB()).slice(0, 10)
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
+    const canViewProfit = unlocked
+    const tanggal = (
+      unlocked ? searchParams.get('tanggal') || getTodayWIB() : getTodayWIB()
+    ).slice(0, 10)
     if (!isValidDateStr(tanggal)) {
       return NextResponse.json(
         { error: 'Format tanggal tidak valid (gunakan YYYY-MM-DD)' },
@@ -94,7 +114,9 @@ export async function GET(request: NextRequest) {
       )
     }
 
-    const bulan = (searchParams.get('bulan') || tanggal.slice(0, 7)).slice(0, 7)
+    const bulan = (
+      unlocked ? searchParams.get('bulan') || tanggal.slice(0, 7) : tanggal.slice(0, 7)
+    ).slice(0, 7)
     if (!isValidMonthStr(bulan)) {
       return NextResponse.json(
         { error: 'Format bulan tidak valid (gunakan YYYY-MM)' },
@@ -173,6 +195,10 @@ export async function GET(request: NextRequest) {
         },
       }),
     ])
+    const dailyFlashWithMethods = {
+      ...dailyFlash,
+      uangMasukByMethod: await getMoneyReceivedByMethod(tanggal),
+    }
 
     // Revenue by category
     const revMap = new Map<
@@ -357,18 +383,18 @@ export async function GET(request: NextRequest) {
       usaliMonthlyBase.labaBersihOperasional = labaBersihOperasional
     }
 
-    return NextResponse.json({
+    return NextResponse.json(projectReportResponse({
       tanggal,
       bulan,
       canViewProfit,
-      dailyFlash: stripProfitFields(dailyFlash, canViewProfit),
+      dailyFlash: stripProfitFields(dailyFlashWithMethods, canViewProfit),
       yesterdayFlash: stripProfitFields(yesterdayFlash, canViewProfit),
       mtd: stripProfitFields(mtd, canViewProfit),
       ytd: stripProfitFields(ytd, canViewProfit),
       usaliMonthly: usaliMonthlyBase,
       expenseByCategory,
       revenueByCategory,
-    })
+    }, unlocked))
   } catch (err) {
     return handleApiError(err, 'GET /api/laporan')
   }

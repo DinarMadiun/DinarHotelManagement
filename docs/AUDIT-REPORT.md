@@ -1,15 +1,16 @@
 # Hotel Din.Ar — Stage 2 Audit Update
 
-Audit date: 2026-12-02
-Scope: Brief v3 and Consolidated Work Order against the current `hotel-app` branch, with the accepted Stage 2 corrections.
-Mode: documentation and static-checker pass. No application code, schema, migration, or database-connecting script was changed or run. The new schema checker reads files only; no database was accessed.
+Audit date: 2026-12-04 (targeted M2A/M6 refresh; broad static review dated 2026-12-02)
+Scope: Brief v3 and Consolidated Work Order, with a targeted refresh of the current APOA/export, print, and M2A lint status.
+Mode: documentation and source review only. No database connection, `psql`, DB-backed verification, or seed was run. Findings outside the explicitly refreshed rows retain the earlier review basis and were not re-audited in this pass.
 
 ## Executive summary
 
 - M0/M1 work and much of the M2 file work are present. M2 remains unverified against a scratch database; M2B remains gated on owner room-mapping confirmation.
-- M2A through M7 have not been accepted. The schema contains financial-key and login-throttle scaffolding, but the access-control, unlock, login-throttling, pricing, cash, export, and import behavior is not wired end-to-end.
-- There are current conflicts with scope and checklist requirements: legacy role checks are spread across the UI/API, financial data is returned without a server-side financial unlock, out-of-scope features remain visible, current day-close math uses UTC day bounds, and the CSV outputs lack formula neutralization.
-- The full test suite and prior accepted build pass. Lint still fails on 13 existing UI errors and has 2 warnings; the new checker and fixture test introduce no lint findings.
+- M2A source implementation and Group 6 documentation/source checks are complete, but this is not database-backed or production acceptance. No database was accessed for this refresh.
+- The APOA/WNA CSV has been removed. Nationality/WNA fields and counts remain, foreign-guest reporting is manual through the official APOA portal, and report downloads are authenticated, key-gated JSON attachments.
+- The 10 dashboard effect errors and 3 dependency warnings reported after Group 5 are fixed; ESLint across M2A-touched source files passes. This targeted refresh does not re-audit the other findings retained from the December 2 review.
+- Group 6 verification passed: 91 unit tests, `tsc --noEmit`, ESLint on M2A-touched source files, `pnpm build` with dummy non-database environment values, and `git diff --check`. No database connection was made.
 - No P0 finding was identified from the static review. P1 findings below are release blockers; do not use this build with live guest or financial data until the required milestones and gates pass.
 
 The row-by-row evidence and statuses are in [REQUIREMENTS-CHECK.md](./REQUIREMENTS-CHECK.md).
@@ -69,7 +70,7 @@ None identified by this static, no-database review. This is not a production sec
 1. **Financial unlock is not enforced on the server.** `FinancialSecurityConfig` and `FinancialUnlockSession` are schema-only scaffolding (`prisma/schema.prisma:406-425`). No unlock route/session validator or financial permission helper is wired. Examples of currently exposed protected data include expense lists/categories/recurring expenses/petty-cash balances (`src/app/api/pengeluaran/route.ts:65-134`), complete DailyClose data (`src/app/api/tutup-hari/route.ts:20-75,288-352`), and report metrics (`src/app/api/laporan/route.ts:74-82`). These routes use legacy role permissions, not the separate financial key. The print-view boolean in `src/lib/visit-folio.ts:476-499` is an in-memory helper, not server authorization for a user-facing print endpoint.
 2. **Cash-day boundary and version do not meet the cash-book requirement.** `getDayBounds()` creates UTC midnight bounds (`src/lib/daily-metrics.ts:62-63`); the payment query sums amounts without a method breakdown (`:166-177,224`). New close writes do not set `calcVersion` (`src/app/api/tutup-hari/route.ts:288-344`), while the schema default is `LEGACY_UTC_V1` (`prisma/schema.prisma:533`). Thus static code does not establish WIB business-day bucketing, `uangMasuk` per method, or `WIB_CASH_V2` for new closes.
 3. **Historical credential/database exposure remains a release concern.** S3/S7 are historical exposure findings, not new code defects. Prior public history included the seed-password commit and `prisma/dev.db`; only file/commit subjects are recorded and no credential or personal data is reproduced. Mitigate with GL1 (build a fresh database and do not reuse the historical DB), GL2 (rotate deployment secrets and affected account credentials; remove old environment values), and S8 (make the repository private and re-check the Vercel Git integration). Deactivate unused seed accounts.
-4. **CSV formula injection is not neutralized.** The current guest APOA CSV only doubles quote characters (`src/app/(dashboard)/tamu/page.tsx:212`); the Daily Flash CSV directly joins cells (`src/app/(dashboard)/laporan/page.tsx:105`). Neither uses a formula-prefix sanitizer. The client has decided to remove the APOA CSV in M2A, but that removal is not implemented in this source snapshot; the Daily Flash CSV still requires sanitization.
+4. **Spreadsheet formula injection — no current CSV/XLSX export.** The APOA/WNA guest CSV and its UI were removed in M2A; nationality/WNA fields and counts remain. Daily and monthly report downloads are JSON attachments at `/api/exports/daily` and `/api/exports/monthly`, not CSV/XLSX. There is no current spreadsheet formula-injection finding; any future CSV/XLSX exporter must neutralize formula prefixes before release.
 5. **Public login has no throttling or failed-login audit.** `POST /api/auth/login` is public and returns on unknown/inactive users or bad passwords before audit logging (`src/app/api/auth/login/route.ts:11-47`). `LoginThrottle`, `LoginAttemptLog`, the HMAC helper, and purge CLI exist, but the login handler does not use them (`prisma/schema.prisma:61-88`; `src/lib/unknown-username-hash.ts`; `scripts/purge-login-retention.ts`).
 6. **Out-of-scope operations and legacy roles remain in the user-facing product.** The sidebar includes reports, property setup, and role-based links (`src/components/DashboardShell.tsx:31-40`); reservation UI exposes tape chart, OTA commissions, Extra Bed, and Early Check-In (`src/app/(dashboard)/reservasi/page.tsx:716-774,1371-1515`); folio payment includes card, OTA, and deposit options (`src/app/(dashboard)/folio/page.tsx:375-381`); report UI includes occupancy, ADR, RevPAR, accrual/USALI (`src/app/(dashboard)/laporan/page.tsx:171-300`). The root redirects to `/laporan` (`src/app/page.tsx:5-13`).
 
@@ -130,25 +131,25 @@ There are no server actions. All 10 dashboard pages are protected by `src/app/(d
 | `/login` | Public | No | Login; retains role-based post-login redirects |
 | `/ganti-password` | Middleware exception while password change is required | No | Password-change form |
 | `/reservasi` | Dashboard layout | No | Guest/reservation details, tape chart, OTA and extra-bed controls |
-| `/folio` | Dashboard layout | No | Charges, payments, balances; browser print |
+| `/folio` | Dashboard layout | No | Individual charges/payments and balances; visit receipts link to the authenticated server print page |
 | `/kamar` | Dashboard layout | No | Room inventory/status |
-| `/tamu` | Dashboard layout | No | Guest details and current APOA CSV (approved for removal in M2A) |
+| `/tamu` | Dashboard layout | No | Guest details, nationality/WNA fields and counts; APOA reporting is manual through the official portal; no CSV export |
 | `/tarif` | Dashboard layout | No | Rate plans/calendar and pricing |
 | `/pengeluaran` | Dashboard layout | No | Expenses, recurring expenses and petty cash |
 | `/tutup-hari` | Dashboard layout | No | Daily financial metrics and close history |
-| `/laporan` | Dashboard layout plus legacy role middleware | No | Profit, occupancy, ADR, RevPAR, USALI; browser print |
+| `/laporan` | Dashboard layout | No | Server-filtered operational/financial reports; locked state omits financial print/export controls |
 | `/properti` | Dashboard layout plus legacy role middleware | No | Property and tax settings |
 | `/users` | Dashboard layout plus legacy role middleware | No | Accounts, roles and audit history |
 
 ### Exports, CSV, and print
 
-| Output | Location | Formula neutralization | Server-side unlock |
+| Output | Location | Format and included data | Server-side authorization |
 | --- | --- | --- | --- |
-| APOA/WNA guest CSV (current source; remove in M2A) | `src/app/(dashboard)/tamu/page.tsx:195-218` | **No.** Quote escaping at line 212 is not formula-prefix neutralization. It includes masked identity-number fragments in `Nomor (Masked)` (K9 remains FAIL until removal); it does not include plaintext IDs. Approved decision: remove the function/button and report foreign guests manually through the official APOA portal; preserve nationality and other guest fields. |
-| Daily Flash CSV | `src/app/(dashboard)/laporan/page.tsx:81-110` | **No.** Cells are joined directly at line 105. |
-| Excel exports | None found | N/A | No monthly/daily Excel exporter |
-| Print | Browser `window.print()` on folio/report pages (`folio/page.tsx:258`; `laporan/page.tsx:159`) | N/A | Client print of already-returned data; no financial unlock |
-| Visit receipt print view | `src/lib/visit-folio.ts:476-535` and tests | Helper accepts a boolean and hides late-fee lines in unit tests; not an authenticated user-facing/server route and not a server unlock check. The helper also hardcodes the hotel heading. |
+| APOA/WNA guest CSV | Removed from `src/app/(dashboard)/tamu/page.tsx` | No file is generated; guest nationality/WNA fields and counts remain in the app | Not applicable; reporting is manual through the official APOA portal |
+| Daily report download | `src/app/api/exports/daily/route.ts` | JSON attachment with daily report data; no guest identity fields | Authenticated, `laporan.read`, valid unlock required; safe export audit event |
+| Monthly report download | `src/app/api/exports/monthly/route.ts` | JSON attachment with monthly report data; no guest identity fields | Authenticated, `laporan.read`, valid unlock required; safe export audit event |
+| Report print | `src/app/(dashboard)/laporan/page.tsx` | Locked view has no print button and contains only server-filtered operational fields | Uses the same server-filtered report response; financial print is only shown when unlocked |
+| Visit receipt print | `src/app/kunjungan/[id]/print/page.tsx` | Authenticated individual stay receipt, due/paid amounts, charged stay lines and safe property header; no identity number, waiver history, or aggregate financial report | Server validates authentication and permission; safe individual receipt remains available while locked |
 
 ### Security checks
 

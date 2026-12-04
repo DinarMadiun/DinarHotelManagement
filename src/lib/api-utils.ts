@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
-import { getCurrentUser, hasPermission, AuthUser } from './auth'
+import { getCurrentUser, AuthUser } from './auth'
+import { can } from './permissions'
 
 export interface AuthorizeApiOptions {
   allowMustChangePassword?: boolean
@@ -29,10 +30,10 @@ export async function authorizeApiWithResolver(
       ),
     }
   }
-  if (permission && !hasPermission(user.role, permission)) {
+  if (permission && !can(user, permission)) {
     return {
       user: null,
-      error: NextResponse.json({ error: 'Akses ditolak untuk peran Anda.' }, { status: 403 }),
+      error: NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 }),
     }
   }
   return { user, error: null }

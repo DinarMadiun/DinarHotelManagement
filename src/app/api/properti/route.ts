@@ -2,13 +2,24 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
 import { createAuditLog } from '@/lib/audit'
+import { requireSameOrigin } from '@/lib/csrf'
+import {
+  FINANCIAL_LOCKED_MESSAGE,
+  FINANCIAL_UNLOCK_COOKIE,
+  isFinancialUnlocked,
+} from '@/lib/financial-unlock'
+import { projectPropertyResponse } from '@/lib/financial-fields'
 
 const VALID_TAX_MODES = ['INCLUSIVE', 'EXCLUSIVE']
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
-    const auth = await authorizeApi()
+    const auth = await authorizeApi('properti.read')
     if (auth.error) return auth.error
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
 
     const [property, taxConfig, taxHistory] = await Promise.all([
       prisma.property.findFirst(),
@@ -21,16 +32,34 @@ export async function GET() {
       }),
     ])
 
-    return NextResponse.json({ property, taxConfig, taxHistory })
+    const response = property
+      ? projectPropertyResponse({ property, taxConfig, taxHistory }, unlocked)
+      : unlocked
+        ? { property: null, taxConfig, taxHistory }
+        : { property: null }
+    return NextResponse.json(response)
   } catch (err) {
     return handleApiError(err, 'GET /api/properti')
   }
 }
 
 export async function PUT(request: NextRequest) {
+  const csrfError = requireSameOrigin(request)
+  if (csrfError) return csrfError
+
   try {
     const auth = await authorizeApi('properti.write')
     if (auth.error) return auth.error
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
+    if (!unlocked) {
+      return NextResponse.json(
+        { error: FINANCIAL_LOCKED_MESSAGE },
+        { status: 403 }
+      )
+    }
 
     const body = await request.json()
 

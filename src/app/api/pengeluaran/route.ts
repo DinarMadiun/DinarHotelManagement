@@ -2,6 +2,16 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
 import { createAuditLog } from '@/lib/audit'
+import { requireSameOrigin } from '@/lib/csrf'
+import {
+  projectExpenseAcknowledgement,
+  projectExpenseResponse,
+} from '@/lib/financial-fields'
+import {
+  FINANCIAL_LOCKED_MESSAGE,
+  FINANCIAL_UNLOCK_COOKIE,
+  isFinancialUnlocked,
+} from '@/lib/financial-unlock'
 import {
   countDaysInclusive,
   getDayBounds,
@@ -13,7 +23,6 @@ const USER_PUBLIC_SELECT = {
   id: true,
   nama: true,
   username: true,
-  role: true,
 }
 
 const VALID_DEPARTEMEN = ['KAMAR', 'FNB', 'TAK_TERDISTRIBUSI', 'TETAP'] as const
@@ -62,10 +71,21 @@ async function computeNextPettyCashSaldo(
 }
 
 export async function GET(request: NextRequest) {
-  const { error } = await authorizeApi('pengeluaran.read')
-  if (error) return error
+  const auth = await authorizeApi('pengeluaran.read')
+  if (auth.error) return auth.error
 
   try {
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
+    if (!unlocked) {
+      return NextResponse.json(
+        { error: FINANCIAL_LOCKED_MESSAGE },
+        { status: 403 }
+      )
+    }
+
     const { searchParams } = new URL(request.url)
     const from = searchParams.get('from')
     const to = searchParams.get('to')
@@ -144,12 +164,25 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const csrfError = requireSameOrigin(request)
+  if (csrfError) return csrfError
+
   const { user, error } = await authorizeApi('pengeluaran.write')
   if (error) return error
 
   try {
+    const unlocked = await isFinancialUnlocked(
+      user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
     const body = await request.json()
     const { type } = body
+    if (!unlocked && type !== undefined) {
+      return NextResponse.json(
+        { error: FINANCIAL_LOCKED_MESSAGE },
+        { status: 403 }
+      )
+    }
 
     if (type === 'category') {
       const nama = typeof body.nama === 'string' ? body.nama.trim() : ''
@@ -387,10 +420,8 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const isAutoApproved =
-      nominal < 1000000 || user.role === 'OWNER' || user.role === 'MANAJER'
-    const statusApproval = isAutoApproved ? 'APPROVED' : 'PENDING'
-    const approvedById = isAutoApproved ? user.id : null
+    const statusApproval = 'APPROVED'
+    const approvedById = user.id
 
     const result = await prisma.$transaction(async (tx) => {
       const expense = await tx.expense.create({
@@ -451,11 +482,23 @@ export async function POST(request: NextRequest) {
       keterangan: `Mencatat pengeluaran ${category.nama} sebesar Rp ${nominal} (${statusApproval})`,
     })
 
+    if (!unlocked) {
+      return NextResponse.json(
+        projectExpenseAcknowledgement({
+          id: result.expense.id,
+          status: result.expense.statusApproval,
+        }),
+        { status: 201 }
+      )
+    }
     return NextResponse.json(
-      {
-        expense: result.expense,
-        pettyCash: result.pettyCashEntry,
-      },
+      projectExpenseResponse(
+        {
+          expense: result.expense,
+          pettyCash: result.pettyCashEntry,
+        },
+        true
+      ),
       { status: 201 }
     )
   } catch (err) {

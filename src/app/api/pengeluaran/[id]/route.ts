@@ -2,22 +2,40 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
 import { createAuditLog } from '@/lib/audit'
+import { requireSameOrigin } from '@/lib/csrf'
+import {
+  FINANCIAL_LOCKED_MESSAGE,
+  FINANCIAL_UNLOCK_COOKIE,
+  isFinancialUnlocked,
+} from '@/lib/financial-unlock'
 
 const USER_PUBLIC_SELECT = {
   id: true,
   nama: true,
   username: true,
-  role: true,
 }
 
 export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const csrfError = requireSameOrigin(request)
+  if (csrfError) return csrfError
+
   const { user, error } = await authorizeApi('pengeluaran.approve')
   if (error) return error
 
   try {
+    const unlocked = await isFinancialUnlocked(
+      user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
+    if (!unlocked) {
+      return NextResponse.json(
+        { error: FINANCIAL_LOCKED_MESSAGE },
+        { status: 403 }
+      )
+    }
     const { id } = await params
     const body = await request.json()
     const { statusApproval } = body

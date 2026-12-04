@@ -36,13 +36,7 @@ export default function LoginPage() {
         return
       }
 
-      if (data.user?.role === 'RESEPSIONIS') {
-        router.push('/reservasi')
-      } else if (data.user?.role === 'ADMIN_KEUANGAN') {
-        router.push('/pengeluaran')
-      } else {
-        router.push('/laporan')
-      }
+      router.push('/reservasi')
       router.refresh()
     } catch {
       setError('Gagal terhubung ke server')

@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import { formatRupiah, formatTanggalPendek } from '@/lib/format'
+import { useFinancialKey } from '@/components/FinancialKeyContext'
 
 interface RoomType {
   id: string
@@ -131,6 +132,7 @@ function getTodayDateString(offsetDays = 0): string {
 }
 
 export default function TarifPage() {
+  const { unlocked: financialUnlocked, loading: keyLoading } = useFinancialKey()
   const [ratePlans, setRatePlans] = useState<RatePlan[]>([])
   const [roomTypes, setRoomTypes] = useState<RoomType[]>([])
   const [loading, setLoading] = useState(true)
@@ -170,9 +172,11 @@ export default function TarifPage() {
   const [pricePreview, setPricePreview] = useState<PricePreview | null>(null)
   const [simError, setSimError] = useState('')
 
-  const fetchTarifData = useCallback(async () => {
-    setLoading(true)
-    setErrorMsg('')
+  const fetchTarifData = useCallback(async (showLoading = true) => {
+    if (showLoading) {
+      setLoading(true)
+      setErrorMsg('')
+    }
     try {
       const res = await fetch('/api/tarif')
       const data = await res.json()
@@ -200,7 +204,10 @@ export default function TarifPage() {
   }, [])
 
   useEffect(() => {
-    fetchTarifData()
+    async function loadInitialTariffs() {
+      await fetchTarifData(false)
+    }
+    void loadInitialTariffs()
   }, [fetchTarifData])
 
   const allCalendarOverrides = useMemo(() => {
@@ -411,6 +418,61 @@ export default function TarifPage() {
     }
   }
 
+  if (keyLoading || loading) {
+    return <div className="p-6 text-slate-500">Memuat daftar tarif...</div>
+  }
+
+  if (!financialUnlocked) {
+    return (
+      <div className="space-y-6">
+        <header>
+          <h1 className="text-2xl font-bold text-slate-900">Tarif &amp; Rate Plan</h1>
+          <p className="mt-1 text-sm text-slate-500">
+            Daftar tarif referensi. Pengelolaan tarif tersedia saat fitur keuangan terbuka.
+          </p>
+        </header>
+        <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+          <div className="border-b border-slate-200 p-4 text-sm font-semibold text-slate-800">
+            Daftar Rate Plan ({ratePlans.length})
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-slate-50 text-xs uppercase text-slate-600">
+                <tr>
+                  <th className="px-4 py-3">Nama Rate Plan</th>
+                  <th className="px-4 py-3">Tipe Kamar</th>
+                  <th className="px-4 py-3">Tarif Dasar</th>
+                  <th className="px-4 py-3">Sumber</th>
+                  <th className="px-4 py-3">Inklusi</th>
+                  <th className="px-4 py-3">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {ratePlans.map((plan) => (
+                  <tr key={plan.id}>
+                    <td className="px-4 py-3 font-medium">{plan.nama}</td>
+                    <td className="px-4 py-3">{plan.roomType?.nama || '-'}</td>
+                    <td className="px-4 py-3 font-semibold">{formatRupiah(plan.tarifDasar)}</td>
+                    <td className="px-4 py-3">{getSumberLabel(plan.sumber)}</td>
+                    <td className="px-4 py-3">{parseInklusi(plan.inklusi).join(', ') || '-'}</td>
+                    <td className="px-4 py-3">{plan.aktif ? 'Aktif' : 'Nonaktif'}</td>
+                  </tr>
+                ))}
+                {ratePlans.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                      Belum ada rate plan terdaftar.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -426,7 +488,7 @@ export default function TarifPage() {
         </div>
         <button
           type="button"
-          onClick={fetchTarifData}
+          onClick={() => fetchTarifData()}
           disabled={loading}
           className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium transition cursor-pointer disabled:opacity-60"
         >

@@ -11,6 +11,7 @@ import {
   Save,
 } from 'lucide-react'
 import { formatPersen, formatTanggalPendek } from '@/lib/format'
+import { useFinancialKey } from '@/components/FinancialKeyContext'
 
 interface PropertyData {
   id: string
@@ -25,6 +26,7 @@ interface PropertyData {
   mataUang: string
   telepon: string | null
   email: string | null
+  lateCheckOutPct: number
 }
 
 interface TaxConfigData {
@@ -70,8 +72,10 @@ function formatWaktu(dateStr: string): string {
 }
 
 export default function PropertiPage() {
+  const { unlocked: financialUnlocked, loading: keyLoading } = useFinancialKey()
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
+  const [lateCheckOutPct, setLateCheckOutPct] = useState<number | null>(null)
 
   const [propertyForm, setPropertyForm] = useState<PropertyFormState>({
     nama: '',
@@ -123,6 +127,9 @@ export default function PropertiPage() {
 
         const prop: PropertyData | null = data.property
         if (prop) {
+          if (typeof prop.lateCheckOutPct === 'number') {
+            setLateCheckOutPct(prop.lateCheckOutPct)
+          }
           setPropertyForm({
             nama: prop.nama ?? '',
             alamat: prop.alamat ?? '',
@@ -264,7 +271,7 @@ export default function PropertiPage() {
     }
   }
 
-  if (loading) {
+  if (loading || keyLoading) {
     return (
       <div className="max-w-6xl mx-auto space-y-6">
         <div className="h-8 w-64 bg-slate-200 rounded animate-pulse" />
@@ -272,6 +279,55 @@ export default function PropertiPage() {
           <div className="h-96 bg-white rounded-xl border border-slate-200 animate-pulse" />
           <div className="h-96 bg-white rounded-xl border border-slate-200 animate-pulse" />
         </div>
+      </div>
+    )
+  }
+
+  if (!financialUnlocked) {
+    return (
+      <div className="mx-auto max-w-3xl space-y-6">
+        <header>
+          <h1 className="text-2xl font-bold text-slate-900">Profil Properti</h1>
+          <p className="mt-1 text-sm text-slate-500">
+            Informasi operasional properti.
+          </p>
+        </header>
+        {loadError && (
+          <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+            {loadError}
+          </p>
+        )}
+        <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
+          <h2 className="font-semibold text-slate-900">Informasi Properti</h2>
+          <dl className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <dt className="text-xs text-slate-500">Nama</dt>
+              <dd className="font-medium">{propertyForm.nama || '-'}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500">Alamat</dt>
+              <dd className="font-medium">{propertyForm.alamat || '-'}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500">Telepon</dt>
+              <dd className="font-medium">{propertyForm.telepon || '-'}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500">Jam Check-in</dt>
+              <dd className="font-medium">{propertyForm.jamCheckIn || '-'}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500">Jam Check-out</dt>
+              <dd className="font-medium">{propertyForm.jamCheckOut || '-'}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500">Persentase Late Check-out</dt>
+              <dd className="font-medium">
+                {lateCheckOutPct === null ? '-' : `${lateCheckOutPct}%`}
+              </dd>
+            </div>
+          </dl>
+        </section>
       </div>
     )
   }

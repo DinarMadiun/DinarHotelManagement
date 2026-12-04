@@ -36,6 +36,7 @@ describe('M0 B2: fail-closed JWT secret (NEXTAUTH_SECRET)', () => {
         username: 'resepsionis',
         nama: 'Resepsionis',
         role: 'RESEPSIONIS',
+        sessionVersion: 0,
       })
     ).toThrow(/NEXTAUTH_SECRET/)
 
@@ -46,6 +47,7 @@ describe('M0 B2: fail-closed JWT secret (NEXTAUTH_SECRET)', () => {
         username: 'resepsionis',
         nama: 'Resepsionis',
         role: 'RESEPSIONIS',
+        sessionVersion: 0,
       })
     ).toThrow(/NEXTAUTH_SECRET/)
   })
@@ -63,6 +65,7 @@ describe('M0 B2: fail-closed JWT secret (NEXTAUTH_SECRET)', () => {
       username: 'owner',
       nama: 'Owner',
       role: 'OWNER',
+      sessionVersion: 0,
     })
     delete process.env.NEXTAUTH_SECRET
     expect(() => verifyToken(validToken)).toThrow(/NEXTAUTH_SECRET/)
@@ -94,6 +97,7 @@ describe('M0 B1: forced password change without plaintext password in app code',
       username: 'resepsionis',
       nama: 'Resepsionis',
       role: 'RESEPSIONIS',
+      sessionVersion: 0,
       mustChangePassword: true,
     })
 
@@ -104,6 +108,7 @@ describe('M0 B1: forced password change without plaintext password in app code',
         nama: 'Resepsionis',
         role: 'RESEPSIONIS',
         aktif: true,
+        sessionVersion: 0,
       }))
 
     const blocked = await authorizeApiWithResolver(resolver, 'tamu.read')
@@ -140,6 +145,7 @@ describe('M0 B3: server/API DB check on User.aktif invalidates deactivated user 
       username: 'staf1',
       nama: 'Staf Satu',
       role: 'RESEPSIONIS',
+      sessionVersion: 0,
     })
 
     const resolver = () =>
@@ -151,6 +157,7 @@ describe('M0 B3: server/API DB check on User.aktif invalidates deactivated user 
               nama: 'Staf Satu',
               role: 'RESEPSIONIS',
               aktif: dbAktif,
+              sessionVersion: 0,
             }
           : null
       )

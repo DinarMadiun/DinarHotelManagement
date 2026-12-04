@@ -1,17 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
-import { hashPassword, UserRole } from '@/lib/auth'
+import { hashPassword } from '@/lib/auth'
 import { createAuditLog } from '@/lib/audit'
-
-const VALID_ROLES: UserRole[] = ['OWNER', 'MANAJER', 'RESEPSIONIS', 'ADMIN_KEUANGAN']
+import { requireSameOrigin } from '@/lib/csrf'
+import {
+  FINANCIAL_LOCKED_MESSAGE,
+  FINANCIAL_UNLOCK_COOKIE,
+  isFinancialUnlocked,
+} from '@/lib/financial-unlock'
 
 const USER_SELECT = {
   id: true,
   username: true,
   email: true,
   nama: true,
-  role: true,
   aktif: true,
   createdAt: true,
   updatedAt: true,
@@ -21,9 +24,30 @@ export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const csrfError = requireSameOrigin(request)
+  if (csrfError) return csrfError
+
   try {
-    const auth = await authorizeApi('*')
+    const auth = await authorizeApi('users.write')
     if (auth.error) return auth.error
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
+    if (!unlocked) {
+      return NextResponse.json(
+        { error: FINANCIAL_LOCKED_MESSAGE },
+        { status: 403 }
+      )
+    }
+
+    const body = await request.json()
+    if (Object.prototype.hasOwnProperty.call(body, 'role')) {
+      return NextResponse.json(
+        { error: 'Peran akun dikelola secara terpusat dan tidak dapat diubah.' },
+        { status: 400 }
+      )
+    }
 
     const { id } = await params
     const existing = await prisma.user.findUnique({
@@ -37,13 +61,13 @@ export async function PUT(
       )
     }
 
-    const body = await request.json()
     const updateData: {
       nama?: string
-      role?: string
       aktif?: boolean
       email?: string | null
       passwordHash?: string
+      mustChangePassword?: boolean
+      sessionVersion?: { increment: number }
     } = {}
 
     if (body.nama !== undefined) {
@@ -54,16 +78,6 @@ export async function PUT(
         )
       }
       updateData.nama = body.nama.trim()
-    }
-
-    if (body.role !== undefined) {
-      if (typeof body.role !== 'string' || !VALID_ROLES.includes(body.role as UserRole)) {
-        return NextResponse.json(
-          { error: 'Role tidak valid. Pilihan: OWNER, MANAJER, RESEPSIONIS, ADMIN_KEUANGAN.' },
-          { status: 400 }
-        )
-      }
-      updateData.role = body.role
     }
 
     if (body.aktif !== undefined) {
@@ -105,13 +119,29 @@ export async function PUT(
         )
       }
       updateData.passwordHash = await hashPassword(body.password)
+      updateData.mustChangePassword = true
       passwordChanged = true
     }
 
-    const updated = await prisma.user.update({
-      where: { id },
-      data: updateData,
-      select: USER_SELECT,
+    const sessionsMustBeRevoked =
+      passwordChanged || (updateData.aktif === false && existing.aktif)
+    if (sessionsMustBeRevoked) {
+      updateData.sessionVersion = { increment: 1 }
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const user = await tx.user.update({
+        where: { id },
+        data: updateData,
+        select: USER_SELECT,
+      })
+      if (sessionsMustBeRevoked) {
+        await tx.financialUnlockSession.updateMany({
+          where: { userId: id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        })
+      }
+      return user
     })
 
     await createAuditLog({
@@ -122,13 +152,11 @@ export async function PUT(
       dataBefore: {
         nama: existing.nama,
         email: existing.email,
-        role: existing.role,
         aktif: existing.aktif,
       },
       dataAfter: {
         nama: updated.nama,
         email: updated.email,
-        role: updated.role,
         aktif: updated.aktif,
         passwordChanged,
       },
