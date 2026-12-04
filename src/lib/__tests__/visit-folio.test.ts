@@ -52,9 +52,7 @@ describe('D3, B1, Item 6 & Item 9: Multi-room visit allocations, independent che
       balance: 0,
     })
 
-    const printView = sandbox.buildVisitPrintView(visitResult.kunjungan.id, {
-      financialUnlocked: false,
-    })
+    const printView = sandbox.buildVisitPrintView(visitResult.kunjungan.id)
     expect(printView).toMatchObject({
       hotelHeader: 'Hotel Din.Ar',
       nomorBukuTamuDisplay: '1',
@@ -168,7 +166,7 @@ describe('D3, B1, Item 6 & Item 9: Multi-room visit allocations, independent che
     )
   })
 
-  it('B1 & Item 6: records 10% late check-out fee (FolioCharge + Payment #2) on one room of a 2-room visit, hidden in print view without Kunci Keuangan and shown when unlocked', async () => {
+  it('B1 & Item 6: records the flat 10% late check-out fee and prints the charged line for staff whether or not Kunci Keuangan is unlocked', async () => {
     const store = createInMemoryLockedBukuTamuStore()
     const sandbox = createInMemoryVisitFolioSandbox(store)
 
@@ -203,27 +201,14 @@ describe('D3, B1, Item 6 & Item 9: Multi-room visit allocations, independent che
       balance: 0,
     })
 
-    // Without Kunci Keuangan (Item 6): late-fee lines are hidden from the print view
-    const lockedPrint = sandbox.buildVisitPrintView(visit.kunjungan.id, {
-      financialUnlocked: false,
-    })
-    expect(lockedPrint.chargeLines.some((c) => c.isLateFee)).toBe(false)
-    expect(lockedPrint.totalCharge).toBe(160000)
-    expect(lockedPrint.totalPaid).toBe(160000)
-
-    // With Kunci Keuangan unlocked: late-fee line on Room 17 + Payment #2 appear in print view
-    const unlockedPrint = sandbox.buildVisitPrintView(visit.kunjungan.id, {
-      financialUnlocked: true,
-    })
-    expect(unlockedPrint.chargeLines).toContainEqual(
-      expect.objectContaining({
-        roomNomor: '17',
-        nominal: 8000,
-        isLateFee: true,
-      })
+    // Individual charged late-fee lines and balances remain available to staff when locked.
+    const lockedPrint = sandbox.buildVisitPrintView(visit.kunjungan.id)
+    expect(lockedPrint.chargeLines).toContainEqual(
+      expect.objectContaining({ roomNomor: '17', nominal: 8000, isLateFee: true })
     )
-    expect(unlockedPrint.totalCharge).toBe(168000)
-    expect(unlockedPrint.totalPaid).toBe(168000)
+    expect(lockedPrint.totalCharge).toBe(168000)
+    expect(lockedPrint.totalPaid).toBe(168000)
+
   })
 })
 

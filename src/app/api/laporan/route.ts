@@ -211,6 +211,10 @@ export async function GET(request: NextRequest) {
     let revLainNonFnb = 0
 
     for (const c of monthlyCharges) {
+      const nominal = Math.round(c.nominal)
+      const pajak = Math.round(c.pajak)
+      const serviceCharge = Math.round(c.serviceCharge)
+      const total = Math.round(c.total)
       const existing = revMap.get(c.kategori) || {
         kategori: c.kategori,
         nominal: 0,
@@ -219,19 +223,19 @@ export async function GET(request: NextRequest) {
         total: 0,
         count: 0,
       }
-      existing.nominal += c.nominal
-      existing.pajak += c.pajak
-      existing.serviceCharge += c.serviceCharge
-      existing.total += c.total
+      existing.nominal += nominal
+      existing.pajak += pajak
+      existing.serviceCharge += serviceCharge
+      existing.total += total
       existing.count += 1
       revMap.set(c.kategori, existing)
 
       if (c.kategori === 'KAMAR') {
-        revKamar += c.nominal
+        revKamar += nominal
       } else if (c.kategori === 'MAKAN' || c.kategori === 'MINIBAR' || c.kategori === 'FNB') {
-        revFnb += c.nominal
+        revFnb += nominal
       } else {
-        revLainNonFnb += c.nominal
+        revLainNonFnb += nominal
       }
     }
 
@@ -269,8 +273,9 @@ export async function GET(request: NextRequest) {
 
     for (const exp of monthlyExpenses) {
       const dept = exp.departemen || exp.category.departemen
+      const nominal = Math.round(exp.nominal)
       if (exp.jenisBeban === 'OPERASIONAL') {
-        usaliExpenses[dept] = (usaliExpenses[dept] ?? 0) + exp.nominal
+        usaliExpenses[dept] = (usaliExpenses[dept] ?? 0) + nominal
       }
 
       const existing = expCatMap.get(exp.categoryId) || {
@@ -283,8 +288,8 @@ export async function GET(request: NextRequest) {
         total: 0,
         count: 0,
       }
-      existing.realisasi += exp.nominal
-      existing.total += exp.nominal
+      existing.realisasi += nominal
+      existing.total += nominal
       existing.count += 1
       expCatMap.set(exp.categoryId, existing)
     }

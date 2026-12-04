@@ -2,30 +2,24 @@ import { describe, it, expect } from 'vitest'
 import { calculateTaxAndService, calculateDailyKPIs } from '../calculations'
 
 describe('calculateTaxAndService', () => {
-  it('calculates EXCLUSIVE ("++") 10% SC and 10% PBJT on (subtotal + SC)', () => {
+  it('enforces zero tax and service charge and rounds the monetary base to whole Rupiah', () => {
     const res = calculateTaxAndService({
-      baseAmount: 500000,
+      baseAmount: 500000.6,
       pajakDaerahPct: 10,
       serviceChargePct: 10,
       modeHarga: 'EXCLUSIVE',
     })
-    expect(res.subtotal).toBe(500000)
-    expect(res.serviceCharge).toBe(50000)
-    expect(res.pajak).toBe(55000)
-    expect(res.total).toBe(605000)
+    expect(res).toEqual({ subtotal: 500001, serviceCharge: 0, pajak: 0, total: 500001 })
   })
 
-  it('calculates INCLUSIVE splitting total back to subtotal, SC, and PBJT', () => {
+  it('enforces zero tax and service charge for legacy inclusive configurations', () => {
     const res = calculateTaxAndService({
       baseAmount: 605000,
       pajakDaerahPct: 10,
       serviceChargePct: 10,
       modeHarga: 'INCLUSIVE',
     })
-    expect(res.subtotal).toBe(500000)
-    expect(res.serviceCharge).toBe(50000)
-    expect(res.pajak).toBe(55000)
-    expect(res.total).toBe(605000)
+    expect(res).toEqual({ subtotal: 605000, serviceCharge: 0, pajak: 0, total: 605000 })
   })
 
   it('returns zeros when baseAmount <= 0', () => {

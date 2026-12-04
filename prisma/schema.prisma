@@ -168,8 +168,8 @@ model Room {
 
 model TaxConfig {
   id               String   @id @default(uuid())
-  pajakDaerahPct   Float    @default(10.0)
-  serviceChargePct Float    @default(10.0)
+  pajakDaerahPct   Float    @default(0.0)
+  serviceChargePct Float    @default(0.0)
   modeHarga        String   @default("EXCLUSIVE") // INCLUSIVE, EXCLUSIVE
   berlakuSejak     DateTime @default(now())
   aktif            Boolean  @default(true)

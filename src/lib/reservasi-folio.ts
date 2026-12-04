@@ -8,9 +8,11 @@ export type DbClient = Prisma.TransactionClient | typeof prisma
 
 export class HttpError extends Error {
   status: number
-  constructor(message: string, status: number) {
+  code?: string
+  constructor(message: string, status: number, code?: string) {
     super(message)
     this.status = status
+    this.code = code
   }
 }
 
@@ -29,10 +31,53 @@ export async function getActiveTaxConfig(db: DbClient = prisma): Promise<ActiveT
     orderBy: { berlakuSejak: 'desc' },
   })
   return {
-    pajakDaerahPct: config?.pajakDaerahPct ?? 10,
-    serviceChargePct: config?.serviceChargePct ?? 10,
+    pajakDaerahPct: 0,
+    serviceChargePct: 0,
     modeHarga: config?.modeHarga === 'INCLUSIVE' ? 'INCLUSIVE' : 'EXCLUSIVE',
   }
+}
+
+export interface RoomTypeTariffInput {
+  tarifDasar: number
+  tarifLebih2Tamu: number
+  jumlahDewasa: number
+  jumlahAnak: number
+  over2RateMode: 'REPLACEMENT' | 'SURCHARGE'
+  childrenCountTowardOver2: boolean
+}
+
+export function calculateRoomTypeTariff(input: RoomTypeTariffInput): number {
+  const baseRate = Math.round(input.tarifDasar)
+  const overTwoRate = Math.round(input.tarifLebih2Tamu)
+  if (
+    !Number.isSafeInteger(baseRate) ||
+    !Number.isSafeInteger(overTwoRate) ||
+    !Number.isSafeInteger(input.jumlahDewasa) ||
+    !Number.isSafeInteger(input.jumlahAnak) ||
+    input.jumlahDewasa < 0 ||
+    input.jumlahAnak < 0
+  ) {
+    throw new TypeError('Tarif kamar and guest counts must be finite numbers.')
+  }
+
+  const guestCount =
+    input.jumlahDewasa +
+    (input.childrenCountTowardOver2 ? input.jumlahAnak : 0)
+  if (guestCount <= 2) return Math.max(0, baseRate)
+  return Math.max(
+    0,
+    Math.round(
+      input.over2RateMode === 'SURCHARGE' ? baseRate + overTwoRate : overTwoRate
+    )
+  )
+}
+
+export function calculateLateCheckOutFee(roomBase: number): number {
+  const roundedBase = Math.round(roomBase)
+  if (!Number.isSafeInteger(roundedBase) || roundedBase < 0) {
+    throw new TypeError('roomBase must be a non-negative safe Rupiah amount.')
+  }
+  return Math.round((roundedBase * 10) / 100)
 }
 
 /**
@@ -96,17 +141,55 @@ export function computeReservationTotals(
   input: ReservationPriceInput,
   taxConfig: ActiveTaxSettings
 ): ReservationPriceBreakdown {
-  const baseTotal = Math.round(input.tarifPerMalam * input.jumlahMalam)
-  const diskonPct = input.diskonPct ? Number(input.diskonPct) : 0
-  const diskonNominal = input.diskonNominal ? Number(input.diskonNominal) : 0
+  const tarifPerMalam = Math.round(input.tarifPerMalam)
+  if (
+    !Number.isSafeInteger(tarifPerMalam) ||
+    tarifPerMalam < 0 ||
+    !Number.isSafeInteger(input.jumlahMalam) ||
+    input.jumlahMalam < 1
+  ) {
+    throw new TypeError('Tariff and stay length must be valid whole-number values.')
+  }
+  const baseTotal = Math.round(tarifPerMalam * input.jumlahMalam)
+  if (!Number.isSafeInteger(baseTotal)) {
+    throw new RangeError('Reservation base total exceeds the supported Rupiah range.')
+  }
+  const diskonPct = input.diskonPct == null ? 0 : Number(input.diskonPct)
+  const diskonNominal =
+    input.diskonNominal == null ? 0 : Math.round(Number(input.diskonNominal))
+  if (
+    !Number.isFinite(diskonPct) ||
+    diskonPct < 0 ||
+    diskonPct > 100 ||
+    !Number.isSafeInteger(diskonNominal) ||
+    diskonNominal < 0
+  ) {
+    throw new TypeError('Reservation discount values are invalid.')
+  }
 
   const potonganPct = diskonPct > 0 ? Math.round(baseTotal * (diskonPct / 100)) : 0
-  const totalDiskon = potonganPct + Math.round(diskonNominal)
+  const totalDiskon = Math.round(potonganPct + diskonNominal)
 
-  const extraBedFee = input.extraBed && input.biayaExtraBed ? Math.round(Number(input.biayaExtraBed)) : 0
-  const otherExtraFee = input.biayaTambahan ? Math.round(Number(input.biayaTambahan)) : 0
+  const suppliedExtraBedFee =
+    input.biayaExtraBed == null ? 0 : Math.round(Number(input.biayaExtraBed))
+  const otherExtraFee =
+    input.biayaTambahan == null ? 0 : Math.round(Number(input.biayaTambahan))
+  if (
+    !Number.isSafeInteger(suppliedExtraBedFee) ||
+    suppliedExtraBedFee < 0 ||
+    !Number.isSafeInteger(otherExtraFee) ||
+    otherExtraFee < 0
+  ) {
+    throw new TypeError('Additional charges must be non-negative whole Rupiah amounts.')
+  }
+  const extraBedFee = input.extraBed ? suppliedExtraBedFee : 0
 
-  const taxableBase = Math.max(0, baseTotal - totalDiskon + extraBedFee + otherExtraFee)
+  const taxableBase = Math.round(
+    Math.max(0, baseTotal - totalDiskon + extraBedFee + otherExtraFee)
+  )
+  if (!Number.isSafeInteger(taxableBase)) {
+    throw new RangeError('Reservation total exceeds the supported Rupiah range.')
+  }
   const taxResult = calculateTaxAndService({
     baseAmount: taxableBase,
     pajakDaerahPct: taxConfig.pajakDaerahPct,

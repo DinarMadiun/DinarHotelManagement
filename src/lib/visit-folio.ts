@@ -51,15 +51,24 @@ export function allocateVisitPaymentAcrossFolios(
     throw new Error('At least one room Folio is required to allocate a visit payment')
   }
   const roundedPayment = Math.round(totalPaymentNominal)
-  if (!Number.isFinite(roundedPayment) || roundedPayment <= 0) {
+  if (!Number.isSafeInteger(roundedPayment) || roundedPayment <= 0) {
     throw new Error('totalPaymentNominal must be a positive amount')
   }
 
   const sorted = [...targets].sort((a, b) =>
     a.roomNomor.localeCompare(b.roomNomor, 'id-ID', { numeric: true })
   )
-  const roundedTargets = sorted.map((item) => Math.max(0, Math.round(item.targetAmount)))
+  const roundedTargets = sorted.map((item) => {
+    const target = Math.round(item.targetAmount)
+    if (!Number.isSafeInteger(target)) {
+      throw new Error('Every target amount must be a finite safe Rupiah amount')
+    }
+    return Math.max(0, target)
+  })
   const totalTarget = roundedTargets.reduce((sum, val) => sum + val, 0)
+  if (!Number.isSafeInteger(totalTarget)) {
+    throw new Error('The combined target amount exceeds the supported Rupiah range')
+  }
 
   if (totalTarget <= 0) {
     return sorted.map((item, idx) => ({
@@ -471,10 +480,7 @@ export function createInMemoryVisitFolioSandbox(bukuTamuStore: LockedBukuTamuSto
       return { voidedCount: groupRows.length }
     },
 
-    buildVisitPrintView(
-      kunjunganId: string,
-      options: { financialUnlocked: boolean }
-    ): VisitPrintViewData {
+    buildVisitPrintView(kunjunganId: string): VisitPrintViewData {
       const visit = visits.get(kunjunganId)
       if (!visit) throw new Error(`Kunjungan not found: ${kunjunganId}`)
       const guest = guests.get(visit.guestId)
@@ -485,18 +491,11 @@ export function createInMemoryVisitFolioSandbox(bukuTamuStore: LockedBukuTamuSto
 
       const folioIds = new Set(visitReservations.map((r) => r.folioId))
 
-      // Item 6: late-fee lines are hidden from the print view unless Kunci Keuangan is unlocked
       const visibleCharges = Array.from(charges.values()).filter(
-        (c) =>
-          folioIds.has(c.folioId) &&
-          !c.isVoid &&
-          (options.financialUnlocked || !c.isLateFee)
+        (c) => folioIds.has(c.folioId) && !c.isVoid
       )
       const visiblePayments = Array.from(payments.values()).filter(
-        (p) =>
-          folioIds.has(p.folioId) &&
-          !p.isVoid &&
-          (options.financialUnlocked || !p.isLateFeePayment)
+        (p) => folioIds.has(p.folioId) && !p.isVoid
       )
 
       const totalCharge = Math.round(visibleCharges.reduce((s, c) => s + c.nominal, 0))

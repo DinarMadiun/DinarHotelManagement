@@ -4,6 +4,7 @@ import {
   computeWibStayNights,
   computeEarlyCheckInHoursWib,
   computeLateCheckOutHoursWib,
+  isAfterNoonWib,
 } from '../wib-time'
 
 describe('extractWibWallClock around WIB midnight (UTC 17:00Z)', () => {
@@ -75,6 +76,12 @@ describe('computeWibStayNights around midnight', () => {
 })
 
 describe('13:00 WIB early check-in and 12:00 WIB late check-out boundaries', () => {
+  it('treats only times strictly after 12:00 WIB as late check-out', () => {
+    expect(isAfterNoonWib(new Date('2026-11-29T04:59:59.000Z'))).toBe(false)
+    expect(isAfterNoonWib(new Date('2026-11-29T05:00:00.000Z'))).toBe(false)
+    expect(isAfterNoonWib(new Date('2026-11-29T05:00:01.000Z'))).toBe(true)
+  })
+
   it('computes started hours rounded UP around the 13:00 WIB standard check-in boundary', () => {
     // 13:01 WIB -> 0
     expect(computeEarlyCheckInHoursWib(new Date('2026-11-28T13:01:00+07:00'), '13:00')).toBe(0)

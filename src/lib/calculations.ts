@@ -21,34 +21,15 @@ export interface TaxCalculationResult {
  * Pembulatan ke rupiah penuh (Math.round).
  */
 export function calculateTaxAndService(input: TaxCalculationInput): TaxCalculationResult {
-  const { baseAmount, pajakDaerahPct, serviceChargePct, modeHarga } = input
-  const scRate = serviceChargePct / 100
-  const taxRate = pajakDaerahPct / 100
-
-  if (baseAmount <= 0) {
+  const subtotal = Math.round(input.baseAmount)
+  if (!Number.isSafeInteger(subtotal)) {
+    throw new TypeError('baseAmount must be a finite safe Rupiah amount.')
+  }
+  if (subtotal <= 0) {
     return { subtotal: 0, serviceCharge: 0, pajak: 0, total: 0 }
   }
 
-  if (modeHarga === 'INCLUSIVE') {
-    // total = subtotal * (1 + scRate) * (1 + taxRate)
-    const multiplier = (1 + scRate) * (1 + taxRate)
-    const subtotal = Math.round(baseAmount / multiplier)
-    const serviceCharge = Math.round(subtotal * scRate)
-    const pajak = Math.round(baseAmount - subtotal - serviceCharge)
-    return {
-      subtotal,
-      serviceCharge,
-      pajak: Math.max(0, pajak),
-      total: Math.round(baseAmount),
-    }
-  }
-
-  // EXCLUSIVE ("++")
-  const subtotal = Math.round(baseAmount)
-  const serviceCharge = Math.round(subtotal * scRate)
-  const pajak = Math.round((subtotal + serviceCharge) * taxRate)
-  const total = subtotal + serviceCharge + pajak
-  return { subtotal, serviceCharge, pajak, total }
+  return { subtotal, serviceCharge: 0, pajak: 0, total: subtotal }
 }
 
 export interface DailyProfitInput {
@@ -74,21 +55,28 @@ export interface DailyProfitResult {
 }
 
 export function calculateDailyKPIs(input: DailyProfitInput): DailyProfitResult {
-  const totalPendapatan = Math.round(input.pendapatanKamar + input.pendapatanLain)
-  const totalBiaya = Math.round(input.biayaOperasional + input.biayaAlokasi + input.komisiOta)
+  const pendapatanKamar = Math.round(input.pendapatanKamar)
+  const pendapatanLain = Math.round(input.pendapatanLain)
+  const biayaOperasional = Math.round(input.biayaOperasional)
+  const biayaAlokasi = Math.round(input.biayaAlokasi)
+  const komisiOta = Math.round(input.komisiOta)
+  const uangMasuk = Math.round(input.uangMasuk)
+  const uangKeluar = Math.round(input.uangKeluar)
+  const totalPendapatan = Math.round(pendapatanKamar + pendapatanLain)
+  const totalBiaya = Math.round(biayaOperasional + biayaAlokasi + komisiOta)
   const labaOperasional = Math.round(totalPendapatan - totalBiaya)
-  const labaKas = Math.round(input.uangMasuk - input.uangKeluar)
+  const labaKas = Math.round(uangMasuk - uangKeluar)
 
   const okupansi = input.kamarTersedia > 0
     ? Number(((input.kamarTerjual / input.kamarTersedia) * 100).toFixed(1))
     : 0
 
   const adr = input.kamarTerjual > 0
-    ? Math.round(input.pendapatanKamar / input.kamarTerjual)
+    ? Math.round(pendapatanKamar / input.kamarTerjual)
     : 0
 
   const revpar = input.kamarTersedia > 0
-    ? Math.round(input.pendapatanKamar / input.kamarTersedia)
+    ? Math.round(pendapatanKamar / input.kamarTersedia)
     : 0
 
   return {

@@ -32,8 +32,14 @@ export async function GET(request: NextRequest) {
       }),
     ])
 
-    const response = property
-      ? projectPropertyResponse({ property, taxConfig, taxHistory }, unlocked)
+    const operationalProperty = property
+      ? { ...property, earlyCheckInFeePerHour: 0, lateCheckOutPct: 10 }
+      : null
+    const response = operationalProperty
+      ? projectPropertyResponse(
+          { property: operationalProperty, taxConfig, taxHistory },
+          unlocked
+        )
       : unlocked
         ? { property: null, taxConfig, taxHistory }
         : { property: null }
@@ -70,16 +76,16 @@ export async function PUT(request: NextRequest) {
       const service = Number(serviceChargePct)
       const mode = typeof modeHarga === 'string' ? modeHarga : 'EXCLUSIVE'
 
-      if (Number.isNaN(pajak) || pajak < 0 || pajak > 100) {
+      if (!Number.isFinite(pajak) || pajak !== 0) {
         return NextResponse.json(
-          { error: 'Persentase pajak daerah harus antara 0 dan 100.' },
+          { error: 'Pajak daerah ditetapkan 0% dan tidak dapat diubah.' },
           { status: 400 }
         )
       }
 
-      if (Number.isNaN(service) || service < 0 || service > 100) {
+      if (!Number.isFinite(service) || service !== 0) {
         return NextResponse.json(
-          { error: 'Persentase service charge harus antara 0 dan 100.' },
+          { error: 'Service charge ditetapkan 0% dan tidak dapat diubah.' },
           { status: 400 }
         )
       }
@@ -104,8 +110,8 @@ export async function PUT(request: NextRequest) {
 
         return tx.taxConfig.create({
           data: {
-            pajakDaerahPct: pajak,
-            serviceChargePct: service,
+            pajakDaerahPct: 0,
+            serviceChargePct: 0,
             modeHarga: mode,
             berlakuSejak: new Date(),
             aktif: true,
@@ -203,6 +209,8 @@ export async function PUT(request: NextRequest) {
           cutOffHariBisnis: propertyData.cutOffHariBisnis ?? '06:00',
           telepon: propertyData.telepon ?? null,
           email: propertyData.email ?? null,
+          earlyCheckInFeePerHour: 0,
+          lateCheckOutPct: 10,
         },
       })
 
@@ -220,7 +228,11 @@ export async function PUT(request: NextRequest) {
 
     const updated = await prisma.property.update({
       where: { id: existing.id },
-      data: propertyData,
+      data: {
+        ...propertyData,
+        earlyCheckInFeePerHour: 0,
+        lateCheckOutPct: 10,
+      },
     })
 
     await createAuditLog({

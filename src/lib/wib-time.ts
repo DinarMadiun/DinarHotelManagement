@@ -50,6 +50,15 @@ export function extractWibWallClock(instant: Date): WibWallClock {
   }
 }
 
+export function isAfterNoonWib(instant: Date): boolean {
+  const wallClock = extractWibWallClock(instant)
+  return (
+    wallClock.minutesOfDay > 12 * 60 ||
+    (wallClock.minutesOfDay === 12 * 60 &&
+      (wallClock.second > 0 || instant.getUTCMilliseconds() > 0))
+  )
+}
+
 /**
  * Computes stay nights as calendar-day difference in WIB between check-in and check-out, minimum 1.
  */

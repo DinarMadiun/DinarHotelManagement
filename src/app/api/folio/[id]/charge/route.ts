@@ -38,7 +38,7 @@ export async function POST(
       )
     }
 
-    const numericNominal = Number(nominal)
+    const numericNominal = Math.round(Number(nominal))
     if (!Number.isFinite(numericNominal) || numericNominal <= 0) {
       return NextResponse.json(
         { error: 'Nominal biaya harus lebih dari 0' },

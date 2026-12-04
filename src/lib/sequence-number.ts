@@ -174,81 +174,101 @@ export async function assignVisitBukuTamuNumber(
 /**
  * Production PostgreSQL/Prisma store backed by "SequenceCounter" and "Kunjungan".
  */
+function createPrismaBukuTamuTransactionStore(
+  tx: Prisma.TransactionClient
+): LockedBukuTamuStore {
+  return {
+    async runLockedTransaction<T>(
+      lockKeys: string[],
+      fn: (ctx: LockedBukuTamuTransactionContext) => Promise<T>
+    ): Promise<T> {
+      for (const key of Array.from(new Set(lockKeys)).sort()) {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`
+      }
+
+      const ctx: LockedBukuTamuTransactionContext = {
+        async incrementCounter(counterKey, periodKey, initialStartValue = 1) {
+          const initialStart = Math.max(1, Math.trunc(initialStartValue))
+          const rows = await tx.$queryRaw<Array<{ lastValue: number }>>`
+            INSERT INTO "SequenceCounter" ("counterKey", "periodKey", "lastValue", "updatedAt")
+            VALUES (${counterKey}, ${periodKey}, ${initialStart}, CURRENT_TIMESTAMP)
+            ON CONFLICT ("counterKey", "periodKey")
+            DO UPDATE SET
+              "lastValue" = "SequenceCounter"."lastValue" + 1,
+              "updatedAt" = CURRENT_TIMESTAMP
+            RETURNING "lastValue"
+          `
+          return Number(rows[0].lastValue)
+        },
+        async advanceCounterFloor(counterKey, periodKey, floorValue) {
+          const floor = Math.max(1, Math.trunc(floorValue))
+          await tx.$executeRaw`
+            INSERT INTO "SequenceCounter" ("counterKey", "periodKey", "lastValue", "updatedAt")
+            VALUES (${counterKey}, ${periodKey}, ${floor}, CURRENT_TIMESTAMP)
+            ON CONFLICT ("counterKey", "periodKey")
+            DO UPDATE SET
+              "lastValue" = GREATEST("SequenceCounter"."lastValue", ${floor}),
+              "updatedAt" = CURRENT_TIMESTAMP
+          `
+        },
+        async getVisitBukuTamu(kunjunganId) {
+          const visit = await tx.kunjungan.findUnique({
+            where: { id: kunjunganId },
+            select: { nomorBukuTamu: true, bukuTamuPeriode: true },
+          })
+          if (
+            !visit ||
+            visit.nomorBukuTamu === null ||
+            visit.nomorBukuTamu === undefined ||
+            !visit.bukuTamuPeriode
+          ) {
+            return null
+          }
+          return {
+            nomorBukuTamu: visit.nomorBukuTamu,
+            bukuTamuPeriode: visit.bukuTamuPeriode,
+          }
+        },
+        async isBukuTamuTaken(bukuTamuPeriode, nomorBukuTamu, excludeKunjunganId) {
+          const found = await tx.kunjungan.findFirst({
+            where: {
+              bukuTamuPeriode,
+              nomorBukuTamu,
+              id: { not: excludeKunjunganId },
+            },
+            select: { id: true },
+          })
+          return Boolean(found)
+        },
+        async saveVisitBukuTamu(kunjunganId, bukuTamuPeriode, nomorBukuTamu) {
+          await tx.kunjungan.update({
+            where: { id: kunjunganId },
+            data: { bukuTamuPeriode, nomorBukuTamu },
+          })
+        },
+      }
+
+      return fn(ctx)
+    },
+  }
+}
+
+export async function assignVisitBukuTamuNumberInTransaction(
+  tx: Prisma.TransactionClient,
+  input: AssignVisitBukuTamuInput
+): Promise<AssignVisitBukuTamuResult> {
+  return assignVisitBukuTamuNumber(createPrismaBukuTamuTransactionStore(tx), input)
+}
+
 export function createPrismaLockedBukuTamuStore(prisma: PrismaClient): LockedBukuTamuStore {
   return {
     async runLockedTransaction<T>(
       lockKeys: string[],
       fn: (ctx: LockedBukuTamuTransactionContext) => Promise<T>
     ): Promise<T> {
-      return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-        for (const key of Array.from(new Set(lockKeys)).sort()) {
-          await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`
-        }
-
-        const ctx: LockedBukuTamuTransactionContext = {
-          async incrementCounter(counterKey, periodKey, initialStartValue = 1) {
-            const initialStart = Math.max(1, Math.trunc(initialStartValue))
-            const rows = await tx.$queryRaw<Array<{ lastValue: number }>>`
-              INSERT INTO "SequenceCounter" ("counterKey", "periodKey", "lastValue", "updatedAt")
-              VALUES (${counterKey}, ${periodKey}, ${initialStart}, CURRENT_TIMESTAMP)
-              ON CONFLICT ("counterKey", "periodKey")
-              DO UPDATE SET
-                "lastValue" = "SequenceCounter"."lastValue" + 1,
-                "updatedAt" = CURRENT_TIMESTAMP
-              RETURNING "lastValue"
-            `
-            return Number(rows[0].lastValue)
-          },
-          async advanceCounterFloor(counterKey, periodKey, floorValue) {
-            const floor = Math.max(1, Math.trunc(floorValue))
-            await tx.$executeRaw`
-              INSERT INTO "SequenceCounter" ("counterKey", "periodKey", "lastValue", "updatedAt")
-              VALUES (${counterKey}, ${periodKey}, ${floor}, CURRENT_TIMESTAMP)
-              ON CONFLICT ("counterKey", "periodKey")
-              DO UPDATE SET
-                "lastValue" = GREATEST("SequenceCounter"."lastValue", ${floor}),
-                "updatedAt" = CURRENT_TIMESTAMP
-            `
-          },
-          async getVisitBukuTamu(kunjunganId) {
-            const visit = await tx.kunjungan.findUnique({
-              where: { id: kunjunganId },
-              select: { nomorBukuTamu: true, bukuTamuPeriode: true },
-            })
-            if (
-              !visit ||
-              visit.nomorBukuTamu === null ||
-              visit.nomorBukuTamu === undefined ||
-              !visit.bukuTamuPeriode
-            ) {
-              return null
-            }
-            return {
-              nomorBukuTamu: visit.nomorBukuTamu,
-              bukuTamuPeriode: visit.bukuTamuPeriode,
-            }
-          },
-          async isBukuTamuTaken(bukuTamuPeriode, nomorBukuTamu, excludeKunjunganId) {
-            const found = await tx.kunjungan.findFirst({
-              where: {
-                bukuTamuPeriode,
-                nomorBukuTamu,
-                id: { not: excludeKunjunganId },
-              },
-              select: { id: true },
-            })
-            return Boolean(found)
-          },
-          async saveVisitBukuTamu(kunjunganId, bukuTamuPeriode, nomorBukuTamu) {
-            await tx.kunjungan.update({
-              where: { id: kunjunganId },
-              data: { bukuTamuPeriode, nomorBukuTamu },
-            })
-          },
-        }
-
-        return fn(ctx)
-      })
+      return prisma.$transaction((tx) =>
+        createPrismaBukuTamuTransactionStore(tx).runLockedTransaction(lockKeys, fn)
+      )
     },
   }
 }

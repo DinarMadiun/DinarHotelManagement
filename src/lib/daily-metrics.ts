@@ -190,16 +190,17 @@ export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics
   let totalServiceCharge = 0
 
   for (const c of charges) {
+    const nominal = Math.round(c.nominal)
     if (c.kategori === 'KAMAR') {
-      pendapatanKamar += c.nominal
+      pendapatanKamar += nominal
       if (c.folio?.reservationId) {
         soldReservationIds.add(c.folio.reservationId)
       }
     } else {
-      pendapatanLain += c.nominal
+      pendapatanLain += nominal
     }
-    totalPajak += c.pajak
-    totalServiceCharge += c.serviceCharge
+    totalPajak += Math.round(c.pajak)
+    totalServiceCharge += Math.round(c.serviceCharge)
   }
 
   const kamarTerjual = soldReservationIds.size
@@ -209,19 +210,21 @@ export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics
   let uangKeluar = 0
 
   for (const exp of approvedExpenses) {
-    uangKeluar += exp.nominal
+    const nominal = Math.round(exp.nominal)
+    uangKeluar += nominal
     if (exp.categoryId === 'ec-komisi-ota') {
-      komisiOta += exp.nominal
+      komisiOta += nominal
     } else if (exp.jenisBeban === 'OPERASIONAL') {
-      biayaOperasional += exp.nominal
+      biayaOperasional += nominal
     }
   }
 
-  const biayaAlokasi = Math.round(
-    activeRecurring.reduce((sum, rec) => sum + rec.alokasiHarian, 0)
+  const biayaAlokasi = activeRecurring.reduce(
+    (sum, rec) => sum + Math.round(rec.alokasiHarian),
+    0
   )
 
-  const uangMasuk = Math.round(payments.reduce((sum, p) => sum + p.nominal, 0))
+  const uangMasuk = payments.reduce((sum, payment) => sum + Math.round(payment.nominal), 0)
 
   pendapatanKamar = Math.round(pendapatanKamar)
   pendapatanLain = Math.round(pendapatanLain)
@@ -243,7 +246,7 @@ export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics
     kamarTerjual,
   })
 
-  const posisiKas = Math.round((previousClose?.posisiKas ?? 0) + kpis.labaKas)
+  const posisiKas = Math.round(Math.round(previousClose?.posisiKas ?? 0) + kpis.labaKas)
 
   return {
     tanggal: dateStr,
@@ -376,17 +379,18 @@ export async function computePeriodMetrics(
   let totalServiceCharge = 0
 
   for (const c of charges) {
+    const nominal = Math.round(c.nominal)
     if (c.kategori === 'KAMAR') {
-      pendapatanKamar += c.nominal
+      pendapatanKamar += nominal
       if (c.folio?.reservationId) {
         const chargeDate = c.tanggal.toISOString().slice(0, 10)
         soldRoomNights.add(`${chargeDate}:${c.folio.reservationId}`)
       }
     } else {
-      pendapatanLain += c.nominal
+      pendapatanLain += nominal
     }
-    totalPajak += c.pajak
-    totalServiceCharge += c.serviceCharge
+    totalPajak += Math.round(c.pajak)
+    totalServiceCharge += Math.round(c.serviceCharge)
   }
 
   const kamarTerjual = soldRoomNights.size
@@ -397,13 +401,14 @@ export async function computePeriodMetrics(
   let uangKeluar = 0
 
   for (const exp of approvedExpenses) {
-    uangKeluar += exp.nominal
+    const nominal = Math.round(exp.nominal)
+    uangKeluar += nominal
     if (exp.categoryId === 'ec-komisi-ota') {
-      komisiOta += exp.nominal
+      komisiOta += nominal
     } else if (exp.jenisBeban === 'OPERASIONAL') {
-      biayaOperasional += exp.nominal
+      biayaOperasional += nominal
     } else if (exp.jenisBeban === 'INVESTASI') {
-      biayaInvestasi += exp.nominal
+      biayaInvestasi += nominal
     }
   }
 
@@ -415,10 +420,10 @@ export async function computePeriodMetrics(
       startStr,
       endStr
     )
-    biayaAlokasi += rec.alokasiHarian * overlapDays
+    biayaAlokasi += Math.round(rec.alokasiHarian * overlapDays)
   }
 
-  const uangMasuk = Math.round(payments.reduce((sum, p) => sum + p.nominal, 0))
+  const uangMasuk = payments.reduce((sum, payment) => sum + Math.round(payment.nominal), 0)
 
   pendapatanKamar = Math.round(pendapatanKamar)
   pendapatanLain = Math.round(pendapatanLain)

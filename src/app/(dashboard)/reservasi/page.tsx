@@ -35,6 +35,7 @@ import {
   formatGuestAddress,
   validateGuestAddress,
 } from '@/lib/guest-validation'
+import { isAfterNoonWib } from '@/lib/wib-time'
 import { useFinancialKey } from '@/components/FinancialKeyContext'
 
 interface RoomType {
@@ -111,8 +112,6 @@ interface Reservation {
   alasanDiskon: string | null
   extraBed: boolean
   biayaExtraBed: number | null
-  earlyCheckIn: boolean
-  lateCheckOut: boolean
   biayaTambahan: number
   catatan: string | null
   folio?: FolioSummary | null
@@ -232,6 +231,7 @@ export default function ReservasiPage() {
   const [tanggalCheckIn, setTanggalCheckIn] = useState(todayStr)
   const [tanggalCheckOut, setTanggalCheckOut] = useState(tomorrowStr)
   const [roomId, setRoomId] = useState('')
+  const [additionalRoomIds, setAdditionalRoomIds] = useState<string[]>([])
   const [availableRooms, setAvailableRooms] = useState<Room[]>([])
   const [checkingAvailability, setCheckingAvailability] = useState(false)
   const [ratePlanId, setRatePlanId] = useState('')
@@ -242,8 +242,6 @@ export default function ReservasiPage() {
   const [alasanDiskon, setAlasanDiskon] = useState('')
   const [extraBed, setExtraBed] = useState(false)
   const [biayaExtraBed, setBiayaExtraBed] = useState('100000')
-  const [earlyCheckIn, setEarlyCheckIn] = useState(false)
-  const [lateCheckOut, setLateCheckOut] = useState(false)
   const [jumlahDewasa, setJumlahDewasa] = useState('1')
   const [jumlahAnak, setJumlahAnak] = useState('0')
   const [catatan, setCatatan] = useState('')
@@ -254,6 +252,11 @@ export default function ReservasiPage() {
   const [checkInRoomId, setCheckInRoomId] = useState('')
   const [checkInGuestAlamat, setCheckInGuestAlamat] = useState('')
   const [checkInModalError, setCheckInModalError] = useState('')
+  const [checkOutTarget, setCheckOutTarget] = useState<Reservation | null>(null)
+  const [checkOutModalError, setCheckOutModalError] = useState('')
+  const [checkOutPaymentMethod, setCheckOutPaymentMethod] = useState('TUNAI')
+  const [checkOutDecision, setCheckOutDecision] = useState<'CHARGE' | 'WAIVE'>('CHARGE')
+  const [checkOutWaiverReason, setCheckOutWaiverReason] = useState('')
   const [moveRoomTarget, setMoveRoomTarget] = useState<Reservation | null>(null)
   const [moveNewRoomId, setMoveNewRoomId] = useState('')
   const [extendTarget, setExtendTarget] = useState<Reservation | null>(null)
@@ -329,6 +332,7 @@ export default function ReservasiPage() {
           const avail: Room[] = data.rooms || []
           setAvailableRooms(avail)
           setRoomId((prev) => (prev && avail.some((r) => r.id === prev) ? prev : ''))
+          setAdditionalRoomIds((prev) => prev.filter((id) => avail.some((r) => r.id === id)))
         }
       } catch {
         // ignore transient error
@@ -354,6 +358,7 @@ export default function ReservasiPage() {
     setTanggalCheckOut(co)
     setCheckingAvailability(true)
     setRoomId(presetRoomId)
+    setAdditionalRoomIds([])
     setRatePlanId('')
     setTarifOverride('')
     setSumberBooking(walkInMode ? 'WALK_IN' : 'LANGSUNG')
@@ -362,8 +367,6 @@ export default function ReservasiPage() {
     setAlasanDiskon('')
     setExtraBed(false)
     setBiayaExtraBed('100000')
-    setEarlyCheckIn(false)
-    setLateCheckOut(false)
     setJumlahDewasa('1')
     setJumlahAnak('0')
     setCatatan('')
@@ -430,11 +433,11 @@ export default function ReservasiPage() {
       tarifOverride.trim() !== ''
         ? Number(tarifOverride) || 0
         : selectedRatePlan?.tarifDasar || 0
-    const kamarTotal = rate * jumlahMalamPreview
+    const kamarTotal = Math.round(rate) * jumlahMalamPreview
     const eb = extraBed ? Number(biayaExtraBed) || 0 : 0
-    const raw = kamarTotal + eb
+    const raw = Math.round(kamarTotal + eb)
     const disc = diskonPct ? Math.round(raw * (Number(diskonPct) / 100)) : 0
-    return Math.max(0, raw - disc)
+    return Math.round(Math.max(0, raw - disc))
   }, [tarifOverride, selectedRatePlan, jumlahMalamPreview, extraBed, biayaExtraBed, diskonPct])
 
   async function handleCreateSubmit(e: React.FormEvent) {
@@ -454,11 +457,12 @@ export default function ReservasiPage() {
       setFormError('Tanggal check-out harus setelah tanggal check-in.')
       return
     }
-    if (isWalkIn && !roomId) {
+    const selectedRoomIds = Array.from(new Set([roomId, ...additionalRoomIds].filter(Boolean)))
+    if (isWalkIn && selectedRoomIds.length === 0) {
       setFormError('Kamar wajib dipilih untuk proses Walk-in Cepat.')
       return
     }
-    if (!effectiveRatePlanId && !tarifOverride) {
+    if (selectedRoomIds.length === 0 && !effectiveRatePlanId && !tarifOverride) {
       setFormError('Pilih Rate Plan atau isi tarif per malam.')
       return
     }
@@ -474,6 +478,7 @@ export default function ReservasiPage() {
         guestId,
         guestAlamat: addressCheck.value ?? undefined,
         roomId: roomId || undefined,
+        roomIds: selectedRoomIds,
         ratePlanId: effectiveRatePlanId || undefined,
         tarifPerMalam: tarifOverride.trim() !== '' ? Number(tarifOverride) : undefined,
         tanggalCheckIn,
@@ -486,8 +491,6 @@ export default function ReservasiPage() {
         alasanDiskon: diskonPct && Number(diskonPct) > 0 ? alasanDiskon.trim() : undefined,
         extraBed,
         biayaExtraBed: extraBed ? Number(biayaExtraBed) || 0 : undefined,
-        earlyCheckIn,
-        lateCheckOut,
         catatan: catatan.trim() || undefined,
       }
 
@@ -531,6 +534,20 @@ export default function ReservasiPage() {
       })
       const data = await res.json()
       if (!res.ok) {
+        if (
+          data.code === 'LATE_CHECKOUT_DECISION_REQUIRED' &&
+          payload.action === 'CHECK_OUT'
+        ) {
+          const target = reservations.find((reservation) => reservation.id === id)
+          if (target) {
+            setCheckOutTarget(target)
+            setCheckOutPaymentMethod('TUNAI')
+            setCheckOutDecision('CHARGE')
+            setCheckOutWaiverReason('')
+            setCheckOutModalError('Pilih tindakan biaya late check-out setelah pukul 12:00 WIB.')
+            return false
+          }
+        }
         setError(data.error || 'Gagal memproses aksi reservasi')
         return false
       }
@@ -543,6 +560,56 @@ export default function ReservasiPage() {
     } finally {
       setActionLoading(false)
     }
+  }
+
+  function requestCheckOut(target: Reservation, closeDetail = false) {
+    if (closeDetail) setSelectedBlock(null)
+    if (isAfterNoonWib(new Date())) {
+      setCheckOutTarget(target)
+      setCheckOutPaymentMethod('TUNAI')
+      setCheckOutDecision('CHARGE')
+      setCheckOutWaiverReason('')
+      setCheckOutModalError('')
+      return
+    }
+
+    const balanceInfo =
+      target.folio && target.folio.balance > 0
+        ? `\n\nPerhatian: Sisa tagihan folio masih ${formatRupiah(target.folio.balance)}.`
+        : ''
+    if (
+      window.confirm(
+        `Proses Check-out untuk ${target.guest?.nama} (Kamar ${
+          target.room?.nomor || '-'
+        })?${balanceInfo}`
+      )
+    ) {
+      void performReservationAction(
+        target.id,
+        { action: 'CHECK_OUT' },
+        `Check-out berhasil untuk ${target.kodeBooking}`
+      )
+    }
+  }
+
+  async function submitLateCheckOut() {
+    if (!checkOutTarget) return
+    setCheckOutModalError('')
+    if (checkOutDecision === 'WAIVE' && !checkOutWaiverReason.trim()) {
+      setCheckOutModalError('Alasan pembebasan biaya wajib diisi.')
+      return
+    }
+    const ok = await performReservationAction(
+      checkOutTarget.id,
+      {
+        action: 'CHECK_OUT',
+        lateCheckOutDecision: checkOutDecision,
+        paymentMetode: checkOutPaymentMethod,
+        alasan: checkOutDecision === 'WAIVE' ? checkOutWaiverReason.trim() : undefined,
+      },
+      `Check-out berhasil untuk ${checkOutTarget.kodeBooking}`
+    )
+    if (ok) setCheckOutTarget(null)
   }
 
   // Tab counts & filtered list
@@ -781,16 +848,6 @@ export default function ReservasiPage() {
                               Extra Bed
                             </span>
                           )}
-                          {res.earlyCheckIn && (
-                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-sky-50 text-sky-700 border border-sky-200">
-                              Early CI
-                            </span>
-                          )}
-                          {res.lateCheckOut && (
-                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-amber-50 text-amber-700 border border-amber-200">
-                              Late CO
-                            </span>
-                          )}
                         </div>
                       </td>
                       <td className="px-4 py-3.5 align-top">
@@ -926,27 +983,7 @@ export default function ReservasiPage() {
                               <button
                                 type="button"
                                 disabled={actionLoading}
-                                onClick={() => {
-                                  const balanceInfo =
-                                    res.folio && res.folio.balance > 0
-                                      ? `\n\nPerhatian: Sisa tagihan folio masih ${formatRupiah(
-                                          res.folio.balance
-                                        )}.`
-                                      : ''
-                                  if (
-                                    window.confirm(
-                                      `Proses Check-out untuk ${res.guest?.nama} (Kamar ${
-                                        res.room?.nomor || '-'
-                                      })?${balanceInfo}`
-                                    )
-                                  ) {
-                                    performReservationAction(
-                                      res.id,
-                                      { action: 'CHECK_OUT' },
-                                      `Check-out berhasil untuk ${res.kodeBooking}`
-                                    )
-                                  }
-                                }}
+                                onClick={() => requestCheckOut(res)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-900 text-white transition cursor-pointer"
                               >
                                 <LogOut className="w-3.5 h-3.5" />
@@ -1367,7 +1404,7 @@ export default function ReservasiPage() {
                     )}
                   </label>
                   <select
-                    required={isWalkIn}
+                    required={isWalkIn && additionalRoomIds.length === 0}
                     value={roomId}
                     onChange={(e) => setRoomId(e.target.value)}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
@@ -1383,8 +1420,38 @@ export default function ReservasiPage() {
                     ))}
                   </select>
                   <p className="text-[11px] text-slate-500 mt-1">
-                    {availableRooms.length} kamar tersedia pada rentang tanggal ini.
+                    {availableRooms.length} kamar tersedia. Pilih beberapa kamar untuk satu
+                    kunjungan bila diperlukan.
                   </p>
+                  {availableRooms.some((room) => room.id !== roomId) && (
+                    <fieldset className="mt-2 max-h-32 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-2">
+                      <legend className="px-1 text-[11px] font-medium text-slate-600">
+                        Kamar tambahan
+                      </legend>
+                      {availableRooms
+                        .filter((room) => room.id !== roomId)
+                        .map((room) => (
+                          <label
+                            key={room.id}
+                            className="flex items-center gap-2 text-xs text-slate-700"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={additionalRoomIds.includes(room.id)}
+                              onChange={(event) =>
+                                setAdditionalRoomIds((current) =>
+                                  event.target.checked
+                                    ? [...current, room.id]
+                                    : current.filter((id) => id !== room.id)
+                                )
+                              }
+                              className="rounded border-slate-300 text-indigo-600"
+                            />
+                            Kamar {room.nomor} · {room.roomType?.nama || 'Standar'}
+                          </label>
+                        ))}
+                    </fieldset>
+                  )}
                 </div>
 
                 <div>
@@ -1525,24 +1592,6 @@ export default function ReservasiPage() {
                       className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                     />
                     <span>Extra Bed</span>
-                  </label>
-                  <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={earlyCheckIn}
-                      onChange={(e) => setEarlyCheckIn(e.target.checked)}
-                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                    />
-                    <span>Early Check-In</span>
-                  </label>
-                  <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={lateCheckOut}
-                      onChange={(e) => setLateCheckOut(e.target.checked)}
-                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                    />
-                    <span>Late Check-Out</span>
                   </label>
                 </div>
               </div>
@@ -1873,6 +1922,109 @@ export default function ReservasiPage() {
         </div>
       )}
 
+      {checkOutTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="late-checkout-title"
+            className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 shadow-xl"
+          >
+            <header>
+              <h2 id="late-checkout-title" className="text-lg font-bold text-slate-900">
+                Late check-out · Kamar {checkOutTarget.room?.nomor ?? '-'}
+              </h2>
+              <p className="mt-1 text-sm text-slate-600">
+                Check-out setelah pukul 12:00 WIB dikenakan biaya satu kali sebesar 10% tarif
+                kamar ({formatRupiah(Math.round(checkOutTarget.tarifPerMalam * 10 / 100))}).
+              </p>
+            </header>
+
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-semibold text-slate-800">
+                Tindakan biaya late check-out
+              </legend>
+              <label className="flex items-center gap-2 text-sm text-slate-700">
+                <input
+                  type="radio"
+                  name="late-checkout-decision"
+                  checked={checkOutDecision === 'CHARGE'}
+                  onChange={() => setCheckOutDecision('CHARGE')}
+                />
+                Catat biaya dan pembayaran
+              </label>
+              {financialUnlocked ? (
+                <label className="flex items-center gap-2 text-sm text-slate-700">
+                  <input
+                    type="radio"
+                    name="late-checkout-decision"
+                    checked={checkOutDecision === 'WAIVE'}
+                    onChange={() => setCheckOutDecision('WAIVE')}
+                  />
+                  Bebaskan biaya (memerlukan alasan)
+                </label>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  Pembebasan biaya tersedia setelah Kunci Keuangan dibuka.
+                </p>
+              )}
+            </fieldset>
+
+            {checkOutDecision === 'CHARGE' ? (
+              <label className="block space-y-1 text-sm font-medium text-slate-700">
+                Metode pembayaran
+                <select
+                  value={checkOutPaymentMethod}
+                  onChange={(event) => setCheckOutPaymentMethod(event.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                >
+                  {['TUNAI', 'TRANSFER', 'QRIS', 'KARTU_KREDIT', 'KARTU_DEBIT'].map((method) => (
+                    <option key={method} value={method}>
+                      {method.replace(/_/g, ' ')}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <label className="block space-y-1 text-sm font-medium text-slate-700">
+                Alasan pembebasan
+                <textarea
+                  value={checkOutWaiverReason}
+                  onChange={(event) => setCheckOutWaiverReason(event.target.value)}
+                  rows={3}
+                  maxLength={500}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                  required
+                />
+              </label>
+            )}
+
+            {checkOutModalError && (
+              <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
+                {checkOutModalError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCheckOutTarget(null)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => void submitLateCheckOut()}
+                className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-medium text-white hover:bg-slate-900 disabled:opacity-50"
+              >
+                {actionLoading ? 'Memproses...' : 'Selesaikan Check-out'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
       {/* Modal: Detail Booking Block from Tape Chart */}
       {selectedBlock && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
@@ -1970,23 +2122,7 @@ export default function ReservasiPage() {
               {selectedBlock.status === 'CHECKED_IN' && (
                 <button
                   type="button"
-                  onClick={async () => {
-                    const target = selectedBlock
-                    if (
-                      window.confirm(
-                        `Proses Check-out untuk ${target.guest?.nama} (Kamar ${
-                          target.room?.nomor || '-'
-                        })?`
-                      )
-                    ) {
-                      const ok = await performReservationAction(
-                        target.id,
-                        { action: 'CHECK_OUT' },
-                        `Check-out berhasil untuk ${target.kodeBooking}`
-                      )
-                      if (ok) setSelectedBlock(null)
-                    }
-                  }}
+                  onClick={() => requestCheckOut(selectedBlock, true)}
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-800 text-white hover:bg-slate-900 rounded-lg cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />

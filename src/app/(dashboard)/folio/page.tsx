@@ -22,6 +22,7 @@ interface Charge {
 
 interface Payment {
   id: string
+  paymentGroupId: string | null
   tanggal: string
   metode: string
   nominal: number
@@ -169,7 +170,11 @@ export default function FolioPage() {
 
   async function handleVoidPayment(paymentId: string) {
     if (!selectedId) return
-    const alasan = window.prompt('Masukkan alasan void pembayaran ini:')
+    const payment = selectedFolio?.payments.find((item) => item.id === paymentId)
+    const promptText = payment?.paymentGroupId
+      ? 'Pembayaran ini bagian dari pembayaran kunjungan beberapa kamar. Semua baris pembayaran terkait akan di-void. Masukkan alasan:'
+      : 'Masukkan alasan void pembayaran ini:'
+    const alasan = window.prompt(promptText)
     if (!alasan) return
     const res = await fetch(`/api/folio/${selectedId}/payment`, {
       method: 'PUT',

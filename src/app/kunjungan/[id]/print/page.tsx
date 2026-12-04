@@ -8,7 +8,13 @@ import {
   isFinancialUnlocked,
 } from '@/lib/financial-unlock'
 import { projectVisitReceipt } from '@/lib/financial-fields'
-import { formatRupiah, formatTanggalPendek } from '@/lib/format'
+import {
+  formatRupiah,
+  formatTanggalWaktuWib,
+  terbilangRupiah,
+} from '@/lib/format'
+import { formatBukuTamuDisplay } from '@/lib/sequence-number'
+import { extractWibWallClock } from '@/lib/wib-time'
 import PrintButton from '@/components/PrintButton'
 
 export default async function VisitPrintPage({
@@ -58,7 +64,7 @@ export default async function VisitPrintPage({
           },
         },
         reservations: {
-          orderBy: { createdAt: 'asc' },
+          orderBy: { room: { nomor: 'asc' } },
           select: {
             id: true,
             kodeBooking: true,
@@ -135,45 +141,72 @@ export default async function VisitPrintPage({
   const safeProperty = getRecord(receipt.property)
   const safeGuest = getRecord(receipt.guest)
   const safeVisit = getRecord(receipt.kunjungan)
-  const reservations = receipt.reservations as Array<{
+  const reservations = (receipt.reservations as Array<{
     id: string
     kodeBooking: string
     tanggalCheckIn: Date
     tanggalCheckOut: Date
     status: string
+    actualCheckIn: Date | null
+    actualCheckOut: Date | null
     room: { nomor: string; roomType?: { nama: string } } | null
     folio: {
       totalCharge: number
       totalPayment: number
       balance: number
-      charges: Array<{ id: string; deskripsi: string; total: number }>
+      charges: Array<{ id: string; kategori: string; deskripsi: string; total: number }>
       payments: Array<{ id: string; metode: string; nominal: number }>
     } | null
-  }>
+  }>).sort((a, b) =>
+    (a.room?.nomor ?? '').localeCompare(b.room?.nomor ?? '', 'id-ID', { numeric: true })
+  )
+  const safePropertyName = String(safeProperty.nama ?? '')
+  const totalCharge = Math.round(
+    reservations.reduce((sum, reservation) => sum + Math.round(reservation.folio?.totalCharge ?? 0), 0)
+  )
+  const totalPaid = Math.round(
+    reservations.reduce((sum, reservation) => sum + Math.round(reservation.folio?.totalPayment ?? 0), 0)
+  )
+  const totalDue = Math.round(totalCharge - totalPaid)
+  const paymentMethods = Array.from(
+    new Set(
+      reservations.flatMap((reservation) =>
+        (reservation.folio?.payments ?? []).map((payment) => payment.metode)
+      )
+    )
+  )
+  function scheduledWibTime(date: Date, hhmm: string): Date {
+    const dateStr = extractWibWallClock(date).dateStr
+    return new Date(`${dateStr}T${hhmm}:00+07:00`)
+  }
 
   return (
-    <main className="mx-auto max-w-3xl space-y-6 p-6 text-slate-900">
+    <main className="mx-auto max-w-3xl space-y-6 p-6 text-slate-900 print:max-w-none">
       <div className="flex justify-end print:hidden">
         <PrintButton />
       </div>
       <header className="border-b border-slate-300 pb-4 text-center">
-        <h1 className="text-2xl font-bold">{String(safeProperty.nama ?? '')}</h1>
+        <h1 className="text-2xl font-bold">{safePropertyName}</h1>
         <p>{String(safeProperty.alamat ?? '')}</p>
         <p>Telepon: {String(safeProperty.telepon ?? '-')}</p>
         <p className="mt-2 text-sm">
-          Check-in {String(safeProperty.jamCheckIn ?? '')} · Check-out{' '}
-          {String(safeProperty.jamCheckOut ?? '')} · Late check-out{' '}
-          {String(safeProperty.lateCheckOutPct ?? 0)}%
+          Check-in {String(safeProperty.jamCheckIn ?? '')} WIB · Check-out{' '}
+          {String(safeProperty.jamCheckOut ?? '')} WIB · Late check-out 10%
         </p>
       </header>
 
       <section>
         <h2 className="text-lg font-semibold">Kuitansi Tamu</h2>
         <p>Nama: {String(safeGuest.nama ?? '-')}</p>
-        <p>Nomor buku tamu: {String(safeVisit.nomorBukuTamu ?? '-')}</p>
         <p>
-          Tanggal kunjungan:{' '}
-          {formatTanggalPendek(String(safeVisit.createdAt ?? ''))}
+          Buku Tamu No.:{' '}
+          {formatBukuTamuDisplay(
+            typeof safeVisit.nomorBukuTamu === 'number' ? safeVisit.nomorBukuTamu : null
+          )}
+        </p>
+        <p>Alamat: {String(safeGuest.alamat ?? '-')}</p>
+        <p>
+          Kamar: {reservations.map((reservation) => reservation.room?.nomor ?? '-').join(', ')}
         </p>
       </section>
 
@@ -184,8 +217,16 @@ export default async function VisitPrintPage({
               Kamar {reservation.room?.nomor ?? '-'} · {reservation.kodeBooking}
             </h3>
             <p className="text-sm text-slate-600">
-              {formatTanggalPendek(String(reservation.tanggalCheckIn))} –{' '}
-              {formatTanggalPendek(String(reservation.tanggalCheckOut))} · {reservation.status}
+              Check-in WIB:{' '}
+              {formatTanggalWaktuWib(
+                reservation.actualCheckIn ??
+                  scheduledWibTime(reservation.tanggalCheckIn, String(safeProperty.jamCheckIn ?? '14:00'))
+              )}
+              {' · '}Check-out WIB:{' '}
+              {formatTanggalWaktuWib(
+                reservation.actualCheckOut ??
+                  scheduledWibTime(reservation.tanggalCheckOut, String(safeProperty.jamCheckOut ?? '12:00'))
+              )}
             </p>
           </div>
           <div className="overflow-x-auto">
@@ -199,7 +240,10 @@ export default async function VisitPrintPage({
               <tbody>
                 {(reservation.folio?.charges ?? []).map((charge) => (
                   <tr key={charge.id} className="border-b">
-                    <td className="py-2">{charge.deskripsi}</td>
+                    <td className="py-2">
+                      {charge.deskripsi}
+                      {charge.kategori === 'LATE_CHECKOUT' ? ' · Late check-out' : ''}
+                    </td>
                     <td className="py-2 text-right">{formatRupiah(charge.total)}</td>
                   </tr>
                 ))}
@@ -212,18 +256,27 @@ export default async function VisitPrintPage({
               </tbody>
             </table>
           </div>
-          <dl className="ml-auto grid max-w-sm grid-cols-2 gap-2 text-sm">
-            <dt>Total tagihan</dt>
-            <dd className="text-right">{formatRupiah(reservation.folio?.totalCharge ?? 0)}</dd>
-            <dt>Total terbayar</dt>
-            <dd className="text-right">{formatRupiah(reservation.folio?.totalPayment ?? 0)}</dd>
-            <dt className="font-semibold">Sisa tagihan</dt>
-            <dd className="text-right font-semibold">
-              {formatRupiah(reservation.folio?.balance ?? 0)}
-            </dd>
-          </dl>
         </section>
       ))}
+      <section className="space-y-2 border-t border-slate-300 pt-4">
+        <dl className="ml-auto grid max-w-sm grid-cols-2 gap-2 text-sm">
+          <dt>Total tagihan</dt>
+          <dd className="text-right">{formatRupiah(totalCharge)}</dd>
+          <dt>Total terbayar</dt>
+          <dd className="text-right">{formatRupiah(totalPaid)}</dd>
+          <dt className="font-semibold">Sisa tagihan</dt>
+          <dd className="text-right font-semibold">{formatRupiah(totalDue)}</dd>
+          <dt>Metode pembayaran</dt>
+          <dd className="text-right">
+            {paymentMethods.length
+              ? paymentMethods.map((method) => method.replace(/_/g, ' ')).join(', ')
+              : '-'}
+          </dd>
+        </dl>
+        <p className="text-right text-sm italic">
+          Terbilang: {terbilangRupiah(totalCharge)}
+        </p>
+      </section>
     </main>
   )
 }
