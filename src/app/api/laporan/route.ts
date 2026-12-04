@@ -37,10 +37,13 @@ async function getFlashForDate(
     const totalPendapatan = Math.round(
       closed.pendapatanKamar + closed.pendapatanLain
     )
-    const methodWindow =
-      closed.calcVersion === 'LEGACY_UTC_V1'
-        ? { isLegacyUtc: true }
-        : { cutOffJam: closed.cutOffJam ?? cutOffHariBisnis }
+    const uangMasukByMethod =
+      closed.calcVersion !== 'WIB_CASH_V2'
+        ? {}
+        : await getMoneyReceivedByMethod(
+            dateStr,
+            closed.cutOffJam ?? cutOffHariBisnis
+          )
     return {
       tanggal: dateStr,
       kamarTersedia: closed.kamarTersedia,
@@ -60,7 +63,7 @@ async function getFlashForDate(
       labaOperasional: Math.round(closed.labaOperasional),
       labaKas: Math.round(closed.labaKas),
       uangMasuk: Math.round(closed.uangMasuk),
-      uangMasukByMethod: await getMoneyReceivedByMethod(dateStr, methodWindow),
+      uangMasukByMethod,
       uangKeluar: Math.round(closed.uangKeluar),
       posisiKas: Math.round(closed.posisiKas),
       isClosed: true,
@@ -75,14 +78,9 @@ async function getFlashForDate(
 
 async function getMoneyReceivedByMethod(
   dateStr: string,
-  options: { isLegacyUtc?: boolean; cutOffJam?: string } = {}
+  cutOffJam = '00:00'
 ): Promise<Record<string, number>> {
-  const { dayStart, dayEnd } = options.isLegacyUtc
-    ? {
-        dayStart: new Date(`${dateStr}T00:00:00.000Z`),
-        dayEnd: new Date(`${dateStr}T23:59:59.999Z`),
-      }
-    : getDayBounds(dateStr, options.cutOffJam ?? '00:00')
+  const { dayStart, dayEnd } = getDayBounds(dateStr, cutOffJam)
   const payments = await prisma.payment.findMany({
     where: {
       isVoid: false,

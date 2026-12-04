@@ -28,11 +28,11 @@ function csvCell(value: unknown): string {
   if (typeof value === 'string') {
     text = sanitizeCsvCellText(text)
   }
-  return `"${text.replace(/"/g, '""')}"`
+  return /[;"\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
 }
 
 export function createCsv(rows: readonly (readonly unknown[])[]): string {
-  return `\uFEFF${rows.map((row) => row.map(csvCell).join(',')).join('\r\n')}\r\n`
+  return `\uFEFF${rows.map((row) => row.map(csvCell).join(';')).join('\r\n')}\r\n`
 }
 
 function asRecord(value: unknown, label: string): Record<string, unknown> {

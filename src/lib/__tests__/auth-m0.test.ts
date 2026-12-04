@@ -176,11 +176,12 @@ describe('M0 B3: server/API DB check on User.aktif invalidates deactivated user 
 
 describe('M0 D1: secure-seed-accounts dry-run and unused account deactivation', () => {
   it('lists active accounts still using the seed password in dry-run without mutating, and deactivates them on --apply while preventing total lockout', async () => {
+    const bcryptTestRounds = Number(process.env.BCRYPT_TEST_ROUNDS)
     const seedPassword = ['admin', '123'].join('')
-    const rotatedHash = await bcrypt.hash('SandiOwnerKuatBaru!2026', 10)
-    const seedHashA = await bcrypt.hash(seedPassword, 10)
-    const seedHashB = await bcrypt.hash(seedPassword, 10)
-    const seedHashInactive = await bcrypt.hash(seedPassword, 10)
+    const rotatedHash = await bcrypt.hash('SandiOwnerKuatBaru!2026', bcryptTestRounds)
+    const seedHashA = await bcrypt.hash(seedPassword, bcryptTestRounds)
+    const seedHashB = await bcrypt.hash(seedPassword, bcryptTestRounds)
+    const seedHashInactive = await bcrypt.hash(seedPassword, bcryptTestRounds)
 
     const users: SeedRemediationUserRow[] = [
       { id: 'u1', username: 'owner', aktif: true, passwordHash: rotatedHash },

@@ -118,19 +118,18 @@ async function getClosedCloseMethodTotals(
   cutOffJam: string | null,
   currentCutOff = '00:00'
 ): Promise<Record<string, number>> {
-  const bounds =
-    calcVersion === 'LEGACY_UTC_V1'
-      ? {
-          dayStart: new Date(`${tanggal}T00:00:00.000Z`),
-          dayEnd: new Date(`${tanggal}T23:59:59.999Z`),
-        }
-      : getDayBounds(tanggal, cutOffJam ?? currentCutOff)
+  if (calcVersion !== 'WIB_CASH_V2') return {}
+
+  const { dayStart, dayEnd } = getDayBounds(
+    tanggal,
+    cutOffJam ?? currentCutOff
+  )
 
   const payments = await prisma.payment.findMany({
     where: {
       isVoid: false,
       metode: { not: 'DIBAYAR_OTA' },
-      tanggal: { gte: bounds.dayStart, lte: bounds.dayEnd },
+      tanggal: { gte: dayStart, lte: dayEnd },
     },
     select: { metode: true, nominal: true, isVoid: true },
   })

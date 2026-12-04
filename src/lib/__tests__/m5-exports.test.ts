@@ -111,12 +111,12 @@ describe('M5 CSV export security, format, audit logging, and xlsx gate', () => {
       ['\rCR', 2],
     ])
     expect(csv.startsWith('\uFEFF')).toBe(true)
-    expect(csv).toContain('"\'=1+1","100000"')
-    expect(csv).toContain('"\'+cmd","200000"')
-    expect(csv).toContain('"\'-2+3","-50000"')
-    expect(csv).toContain('"\'@SUM(A1)","0"')
-    expect(csv).toContain('"\'\tTAB","1"')
-    expect(csv).toContain('"\'\rCR","2"')
+    expect(csv).toContain("'=1+1;100000")
+    expect(csv).toContain("'+cmd;200000")
+    expect(csv).toContain("'-2+3;-50000")
+    expect(csv).toContain("'@SUM(A1);0")
+    expect(csv).toContain("'\tTAB;1")
+    expect(csv).toContain('"\'\rCR";2')
   })
 
   it('formats daily and monthly CSV with UTF-8 BOM, plain Rupiah, WIB dates, REDDOORZ breakdown, and zero guest PII', () => {
@@ -143,12 +143,12 @@ describe('M5 CSV export security, format, audit logging, and xlsx gate', () => {
     })
 
     expect(dailyCsv.startsWith('\uFEFF')).toBe(true)
-    expect(dailyCsv).toContain('"HARIAN","2026-10-28","Penerimaan tunai","80000","IDR"')
-    expect(dailyCsv).toContain('"HARIAN","2026-10-28","Penerimaan transfer","160000","IDR"')
-    expect(dailyCsv).toContain('"HARIAN","2026-10-28","Penerimaan REDDOORZ","80000","IDR"')
-    expect(dailyCsv).toContain('"HARIAN","2026-10-28","Total penerimaan","320000","IDR"')
-    expect(dailyCsv).toContain('"HARIAN","2026-10-28","Pengeluaran","50000","IDR"')
-    expect(dailyCsv).toContain('"HARIAN","2026-10-28","Laba kas","270000","IDR"')
+    expect(dailyCsv).toContain('HARIAN;2026-10-28;Penerimaan tunai;80000;IDR')
+    expect(dailyCsv).toContain('HARIAN;2026-10-28;Penerimaan transfer;160000;IDR')
+    expect(dailyCsv).toContain('HARIAN;2026-10-28;Penerimaan REDDOORZ;80000;IDR')
+    expect(dailyCsv).toContain('HARIAN;2026-10-28;Total penerimaan;320000;IDR')
+    expect(dailyCsv).toContain('HARIAN;2026-10-28;Pengeluaran;50000;IDR')
+    expect(dailyCsv).toContain('HARIAN;2026-10-28;Laba kas;270000;IDR')
     expect(dailyCsv).not.toContain('Rp')
     expect(dailyCsv).not.toContain('Budi')
     expect(dailyCsv).not.toContain('3374012345670001')
@@ -177,8 +177,8 @@ describe('M5 CSV export security, format, audit logging, and xlsx gate', () => {
       expenseByCategory: [{ nama: '+Listrik', total: 50_000 }],
     })
 
-    expect(monthlyCsv).toContain('"MTD","2026-10","Penerimaan REDDOORZ","80000","IDR"')
-    expect(monthlyCsv).toContain('"PENGELUARAN","2026-10","\'+Listrik","50000","IDR"')
+    expect(monthlyCsv).toContain('MTD;2026-10;Penerimaan REDDOORZ;80000;IDR')
+    expect(monthlyCsv).toContain("PENGELUARAN;2026-10;'+Listrik;50000;IDR")
     expect(monthlyCsv).not.toContain('Pendapatan akrual')
     expect(monthlyCsv).not.toContain('Biaya akrual')
     expect(monthlyCsv).not.toContain('ADR')
@@ -203,7 +203,7 @@ describe('M5 CSV export security, format, audit logging, and xlsx gate', () => {
     expect(Array.from(dailyBytes.subarray(0, 3))).toEqual([0xef, 0xbb, 0xbf])
     const dailyBody = dailyBytes.toString('utf8')
     expect(dailyBody.startsWith('\uFEFF')).toBe(true)
-    expect(dailyBody).toContain('"HARIAN","2026-10-28","Penerimaan REDDOORZ","80000","IDR"')
+    expect(dailyBody).toContain('HARIAN;2026-10-28;Penerimaan REDDOORZ;80000;IDR')
     expect(mockCreateAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({
         aksi: 'EXPORT',
@@ -221,7 +221,7 @@ describe('M5 CSV export security, format, audit logging, and xlsx gate', () => {
     expect(Array.from(monthlyBytes.subarray(0, 3))).toEqual([0xef, 0xbb, 0xbf])
     const monthlyBody = monthlyBytes.toString('utf8')
     expect(monthlyBody.startsWith('\uFEFF')).toBe(true)
-    expect(monthlyBody).toContain('"\'=SUM(A1:A2)"')
+    expect(monthlyBody).toContain("'=SUM(A1:A2)")
     expect(mockCreateAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({
         aksi: 'EXPORT',

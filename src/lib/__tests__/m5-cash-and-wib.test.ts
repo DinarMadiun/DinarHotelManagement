@@ -347,10 +347,8 @@ describe('M5 golden cash-basis + WIB business-day tests', () => {
     expect(unlockedJson.preview.selisihKas).toBe(-5_000)
     expect(unlockedJson.preview.dailyClose.calcVersion).toBe('LEGACY_UTC_V1')
 
-    // Legacy method lookup stays within legacy UTC bounds
-    const methodQuery = mockPrisma.payment.findMany.mock.calls[0]?.[0]
-    expect(methodQuery.where.tanggal.gte.toISOString()).toBe('2026-10-20T00:00:00.000Z')
-    expect(methodQuery.where.tanggal.lte.toISOString()).toBe('2026-10-20T23:59:59.999Z')
+    expect(unlockedJson.preview.uangMasukByMethod).toEqual({})
+    expect(mockPrisma.payment.findMany).not.toHaveBeenCalled()
 
     // Laporan GET on closed LEGACY_UTC_V1 row also uses stored values verbatim
     const laporanRes = await getLaporan(
@@ -359,6 +357,7 @@ describe('M5 golden cash-basis + WIB business-day tests', () => {
     const laporanJson = await laporanRes.json()
     expect(laporanJson.dailyFlash.uangMasuk).toBe(850_000)
     expect(laporanJson.dailyFlash.labaKas).toBe(750_000)
+    expect(laporanJson.dailyFlash.uangMasukByMethod).toEqual({})
 
     // Locked GET /api/tutup-hari enforces blind count (hides kasDiharapkan, selisihKas, and expected cash details)
     mockIsFinancialUnlocked.mockResolvedValue(false)

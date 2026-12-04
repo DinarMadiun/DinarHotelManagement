@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildDailyReportCsv,
   buildMonthlyReportCsv,
+  createCsv,
   financialExportGate,
 } from '../report-export'
 import { FINANCIAL_LOCKED_MESSAGE } from '../financial-unlock'
@@ -35,10 +36,10 @@ describe('financial CSV export', () => {
         labaKas: 800,
       },
     })
-    expect(csv).toContain('"Penerimaan tunai","600","IDR"')
-    expect(csv).toContain('"Penerimaan transfer","400","IDR"')
-    expect(csv).toContain('"Laba kas","800","IDR"')
-    expect(csv).toContain('"Okupansi","40","persen"')
+    expect(csv).toContain('Penerimaan tunai;600;IDR')
+    expect(csv).toContain('Penerimaan transfer;400;IDR')
+    expect(csv).toContain('Laba kas;800;IDR')
+    expect(csv).toContain('Okupansi;40;persen')
   })
 
   it('exports monthly occupancy and cash-basis summaries without formula injection', () => {
@@ -70,8 +71,19 @@ describe('financial CSV export', () => {
       expenseByCategory: [{ nama: ' =HYPERLINK("https://example.invalid")', total: 300 }],
       revenueByCategory: [{ kategori: 'KAMAR', nominal: 1000 }],
     })
-    expect(csv).toContain('"MTD","2026-12","Penerimaan tunai","600","IDR"')
-    expect(csv).toContain('"YTD","2026-12","Okupansi","33.3","persen"')
+    expect(csv).toContain('MTD;2026-12;Penerimaan tunai;600;IDR')
+    expect(csv).toContain('YTD;2026-12;Okupansi;33.3;persen')
     expect(csv).toContain(`"' =HYPERLINK(""https://example.invalid"")"`)
+  })
+
+  it('uses semicolon delimiters and quotes fields with delimiters, quotes, or newlines', () => {
+    const csv = createCsv([
+      ['kategori', 'catatan', 'nominal'],
+      ['Supplies; laundry', 'Baris "premium"\nbaru', 123_456],
+    ])
+
+    expect(csv).toBe(
+      '\uFEFFkategori;catatan;nominal\r\n"Supplies; laundry";"Baris ""premium""\nbaru";123456\r\n'
+    )
   })
 })
