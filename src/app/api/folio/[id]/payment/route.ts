@@ -7,6 +7,7 @@ import { HttpError, recalculateFolio } from '@/lib/reservasi-folio'
 import { requireSameOrigin } from '@/lib/csrf'
 import { projectFolioResponse } from '@/lib/financial-fields'
 import { allocateVisitPaymentAcrossFolios } from '@/lib/visit-folio'
+import { isAllowedPaymentMethod } from '@/lib/cash-basis'
 import {
   FINANCIAL_LOCKED_MESSAGE,
   FINANCIAL_UNLOCK_COOKIE,
@@ -32,9 +33,16 @@ export async function POST(
     const body = await request.json()
     const { metode, nominal, keterangan, nomorReferensi, tanggal } = body
 
-    if (!metode || !String(metode).trim()) {
+    const normalizedMetode = typeof metode === 'string' ? metode.trim() : ''
+    if (!normalizedMetode) {
       return NextResponse.json(
         { error: 'Metode pembayaran wajib diisi' },
+        { status: 400 }
+      )
+    }
+    if (!isAllowedPaymentMethod(normalizedMetode)) {
+      return NextResponse.json(
+        { error: 'Metode pembayaran baru harus Tunai, Transfer, atau RedDoorz' },
         { status: 400 }
       )
     }
@@ -95,7 +103,7 @@ export async function POST(
           data: {
             folioId: id,
             tanggal: paymentDate,
-            metode: String(metode).trim(),
+            metode: normalizedMetode,
             nominal: numericNominal,
             keterangan: keterangan ? String(keterangan).trim() : null,
             nomorReferensi: nomorReferensi ? String(nomorReferensi).trim() : null,
@@ -131,7 +139,7 @@ export async function POST(
               folioId: allocation.folioId,
               paymentGroupId,
               tanggal: paymentDate,
-              metode: String(metode).trim(),
+              metode: normalizedMetode,
               nominal: Math.round(allocation.allocatedNominal),
               keterangan: keterangan ? String(keterangan).trim() : null,
               nomorReferensi: nomorReferensi ? String(nomorReferensi).trim() : null,

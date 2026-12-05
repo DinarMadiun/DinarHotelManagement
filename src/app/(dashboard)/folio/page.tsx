@@ -6,6 +6,7 @@ import { formatRupiah, formatTanggalPendek } from '@/lib/format'
 import { formatGuestAddress } from '@/lib/guest-validation'
 import Link from 'next/link'
 import { useFinancialKey } from '@/components/FinancialKeyContext'
+import { PAYMENT_METHOD_OPTIONS, formatPaymentMethodLabel } from '@/lib/cash-basis'
 
 interface Charge {
   id: string
@@ -402,13 +403,11 @@ export default function FolioPage() {
                     onChange={(e) => setPayForm({ ...payForm, metode: e.target.value })}
                     className="px-3 py-2 border border-slate-300 rounded-lg text-xs"
                   >
-                    <option value="TUNAI">TUNAI</option>
-                    <option value="TRANSFER">TRANSFER</option>
-                    <option value="QRIS">QRIS</option>
-                    <option value="KARTU_DEBIT">KARTU DEBIT</option>
-                    <option value="KARTU_KREDIT">KARTU KREDIT</option>
-                    <option value="DIBAYAR_OTA">DIBAYAR OTA</option>
-                    <option value="DEPOSIT">DEPOSIT</option>
+                    {PAYMENT_METHOD_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
                   </select>
                   <input
                     type="number"
@@ -446,7 +445,7 @@ export default function FolioPage() {
                       {visiblePayments.map((p) => (
                         <tr key={p.id} className={financialUnlocked && p.isVoid ? 'opacity-50 line-through bg-red-50/40' : ''}>
                           <td className="py-2 px-3">{formatTanggalPendek(p.tanggal)}</td>
-                          <td className="py-2 px-3 font-medium">{p.metode.replace(/_/g, ' ')}</td>
+                          <td className="py-2 px-3 font-medium">{formatPaymentMethodLabel(p.metode)}</td>
                           <td className="py-2 px-3">
                             {p.nomorReferensi || p.keterangan || '-'}
                             {financialUnlocked && p.isVoid && <span className="block text-[10px] text-red-600">VOID: {p.alasanVoid}</span>}

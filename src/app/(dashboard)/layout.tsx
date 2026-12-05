@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation'
 import { getCurrentUser } from '@/lib/auth'
+import { getPropertyDisplayName } from '@/lib/property-branding'
 import DashboardShell from '@/components/DashboardShell'
 
 export default async function DashboardLayout({
@@ -15,5 +16,10 @@ export default async function DashboardLayout({
     redirect('/ganti-password')
   }
 
-  return <DashboardShell user={user}>{children}</DashboardShell>
+  const propertyName = await getPropertyDisplayName()
+  return (
+    <DashboardShell user={user} propertyName={propertyName}>
+      {children}
+    </DashboardShell>
+  )
 }

@@ -15,6 +15,8 @@ import {
 } from '@/lib/format'
 import { formatBukuTamuDisplay } from '@/lib/sequence-number'
 import { extractWibWallClock } from '@/lib/wib-time'
+import { resolvePropertyName } from '@/lib/property-branding'
+import { formatPaymentMethodLabel } from '@/lib/cash-basis'
 import PrintButton from '@/components/PrintButton'
 
 export default async function VisitPrintPage({
@@ -43,6 +45,7 @@ export default async function VisitPrintPage({
         jamCheckIn: true,
         jamCheckOut: true,
         lateCheckOutPct: true,
+        namaPenandatangan: true,
       },
     }),
     prisma.kunjungan.findUnique({
@@ -162,7 +165,13 @@ export default async function VisitPrintPage({
   }>).sort((a, b) =>
     (a.room?.nomor ?? '').localeCompare(b.room?.nomor ?? '', 'id-ID', { numeric: true })
   )
-  const safePropertyName = String(safeProperty.nama ?? '')
+  const safePropertyName = resolvePropertyName(
+    typeof safeProperty.nama === 'string' ? safeProperty.nama : null
+  )
+  const signerName =
+    typeof safeProperty.namaPenandatangan === 'string'
+      ? safeProperty.namaPenandatangan.trim()
+      : ''
   const totalCharge = Math.round(
     reservations.reduce((sum, reservation) => sum + Math.round(reservation.folio?.totalCharge ?? 0), 0)
   )
@@ -193,7 +202,8 @@ export default async function VisitPrintPage({
         <p>Telepon: {String(safeProperty.telepon ?? '-')}</p>
         <p className="mt-2 text-sm">
           Check-in {String(safeProperty.jamCheckIn ?? '')} WIB · Check-out{' '}
-          {String(safeProperty.jamCheckOut ?? '')} WIB · Late check-out 10%
+          {String(safeProperty.jamCheckOut ?? '')} WIB · Late check-out{' '}
+          {Number(safeProperty.lateCheckOutPct ?? 10)}%
         </p>
       </header>
 
@@ -256,7 +266,7 @@ export default async function VisitPrintPage({
                 ))}
                 {(reservation.folio?.payments ?? []).map((payment) => (
                   <tr key={payment.id} className="border-b text-emerald-700">
-                    <td className="py-2">Pembayaran · {payment.metode.replace(/_/g, ' ')}</td>
+                    <td className="py-2">Pembayaran · {formatPaymentMethodLabel(payment.metode)}</td>
                     <td className="py-2 text-right">-{formatRupiah(payment.nominal)}</td>
                   </tr>
                 ))}
@@ -276,13 +286,22 @@ export default async function VisitPrintPage({
           <dt>Metode pembayaran</dt>
           <dd className="text-right">
             {paymentMethods.length
-              ? paymentMethods.map((method) => method.replace(/_/g, ' ')).join(', ')
+              ? paymentMethods.map((method) => formatPaymentMethodLabel(method)).join(', ')
               : '-'}
           </dd>
         </dl>
         <p className="text-right text-sm italic">
           Terbilang: {terbilangRupiah(totalCharge)}
         </p>
+        {signerName && (
+          <div className="pt-8 flex justify-end">
+            <div className="text-center text-sm min-w-48">
+              <p className="text-slate-600">Hormat kami,</p>
+              <div className="h-14" />
+              <p className="font-semibold border-t border-slate-300 pt-1">{signerName}</p>
+            </div>
+          </div>
+        )}
       </section>
     </main>
   )

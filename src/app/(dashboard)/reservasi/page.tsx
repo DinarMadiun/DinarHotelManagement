@@ -8,11 +8,8 @@ import {
   Calendar,
   CalendarCheck,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   Clock,
   ExternalLink,
-  List,
   LogIn,
   LogOut,
   Plus,
@@ -30,6 +27,7 @@ import {
   formatTanggalPendek,
   hitungJumlahMalam,
 } from '@/lib/format'
+import { PAYMENT_METHOD_OPTIONS } from '@/lib/cash-basis'
 import {
   MAX_GUEST_ADDRESS_LENGTH,
   formatGuestAddress,
@@ -126,7 +124,6 @@ interface ReservationPricePreview {
 }
 
 type StatusTab = 'Semua' | 'CONFIRMED' | 'CHECKED_IN' | 'CHECKED_OUT' | 'CANCELLED'
-type ViewMode = 'list' | 'tape'
 
 const STATUS_TABS: { key: StatusTab; label: string }[] = [
   { key: 'Semua', label: 'Semua' },
@@ -140,12 +137,16 @@ const SUMBER_BOOKING_OPTIONS = [
   { value: 'WALK_IN', label: 'Walk-In' },
   { value: 'LANGSUNG', label: 'Langsung (Direct)' },
   { value: 'TELEPON_WA', label: 'Telepon / WhatsApp' },
-  { value: 'OTA_TRAVELOKA', label: 'OTA - Traveloka' },
-  { value: 'OTA_BOOKING', label: 'OTA - Booking.com' },
-  { value: 'OTA_AGODA', label: 'OTA - Agoda' },
-  { value: 'OTA_TIKET', label: 'OTA - Tiket.com' },
+  { value: 'REDDOORZ', label: 'RedDoorz' },
   { value: 'KORPORAT', label: 'Korporat' },
 ]
+
+const LEGACY_BOOKING_SOURCE_LABELS: Record<string, string> = {
+  OTA_TRAVELOKA: 'Traveloka',
+  OTA_BOOKING: 'Booking.com',
+  OTA_AGODA: 'Agoda',
+  OTA_TIKET: 'Tiket.com',
+}
 
 function toDateInputValue(date: Date): string {
   const year = date.getFullYear()
@@ -205,7 +206,8 @@ function getStatusLabel(status: string): string {
 
 function getSumberLabel(sumber: string): string {
   const found = SUMBER_BOOKING_OPTIONS.find((s) => s.value === sumber)
-  return found ? found.label : sumber
+  if (found) return found.label
+  return LEGACY_BOOKING_SOURCE_LABELS[sumber] || sumber
 }
 
 export default function ReservasiPage() {
@@ -222,8 +224,6 @@ export default function ReservasiPage() {
 
   const [activeTab, setActiveTab] = useState<StatusTab>('Semua')
   const [searchQuery, setSearchQuery] = useState('')
-  const [viewMode, setViewMode] = useState<ViewMode>('list')
-  const [tapeStartDate, setTapeStartDate] = useState(todayStr)
 
   // Modal Buat Reservasi / Walk-in
   const [showCreateModal, setShowCreateModal] = useState(false)
@@ -286,7 +286,6 @@ export default function ReservasiPage() {
   const [extendNewCheckOut, setExtendNewCheckOut] = useState('')
   const [cancelTarget, setCancelTarget] = useState<Reservation | null>(null)
   const [cancelReason, setCancelReason] = useState('')
-  const [selectedBlock, setSelectedBlock] = useState<Reservation | null>(null)
 
   const showToast = useCallback((msg: string) => {
     setToast(msg)
@@ -721,8 +720,7 @@ export default function ReservasiPage() {
     }
   }
 
-  function requestCheckOut(target: Reservation, closeDetail = false) {
-    if (closeDetail) setSelectedBlock(null)
+  function requestCheckOut(target: Reservation) {
     if (isAfterNoonWib(new Date())) {
       setCheckOutTarget(target)
       setCheckOutPaymentMethod('TUNAI')
@@ -802,24 +800,6 @@ export default function ReservasiPage() {
     })
   }, [reservations, activeTab, searchQuery])
 
-  // Tape chart 7-day columns
-  const tapeDays = useMemo(() => {
-    return Array.from({ length: 7 }, (_, i) => {
-      const dateStr = addDays(tapeStartDate, i)
-      const d = new Date(`${dateStr}T00:00:00`)
-      return {
-        dateStr,
-        labelHari: new Intl.DateTimeFormat('id-ID', { weekday: 'short' }).format(d),
-        labelTgl: new Intl.DateTimeFormat('id-ID', { day: '2-digit', month: 'short' }).format(d),
-      }
-    })
-  }, [tapeStartDate])
-
-  const activeRoomsList = useMemo(
-    () => rooms.filter((r) => r.aktif).sort((a, b) => a.nomor.localeCompare(b.nomor)),
-    [rooms]
-  )
-
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -827,7 +807,7 @@ export default function ReservasiPage() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Reservasi &amp; Front Desk</h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            Kelola pemesanan kamar, walk-in cepat, check-in/out, dan kalender kamar
+            Kelola pemesanan kamar, walk-in cepat, dan proses check-in/out
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
@@ -926,33 +906,6 @@ export default function ReservasiPage() {
                 className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
-
-            <div className="inline-flex rounded-lg border border-slate-300 p-0.5 bg-slate-100">
-              <button
-                type="button"
-                onClick={() => setViewMode('list')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
-                  viewMode === 'list'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <List className="w-3.5 h-3.5" />
-                <span>Daftar Reservasi</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('tape')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
-                  viewMode === 'tape'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Calendar className="w-3.5 h-3.5" />
-                <span>Tape Chart (Kalender Kamar)</span>
-              </button>
-            </div>
           </div>
         </div>
       </div>
@@ -962,7 +915,7 @@ export default function ReservasiPage() {
         <div className="bg-white border border-slate-200 rounded-xl p-12 text-center text-sm text-slate-500">
           Memuat data reservasi...
         </div>
-      ) : viewMode === 'list' ? (
+      ) : (
         <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
           {filteredReservations.length === 0 ? (
             <div className="p-12 text-center space-y-2">
@@ -1191,184 +1144,6 @@ export default function ReservasiPage() {
               </table>
             </div>
           )}
-        </div>
-      ) : (
-        /* Tape Chart View */
-        <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
-          <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setTapeStartDate((prev) => addDays(prev, -7))}
-                className="p-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 cursor-pointer"
-                aria-label="7 hari sebelumnya"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setTapeStartDate(todayStr)}
-                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 hover:bg-slate-50 cursor-pointer"
-              >
-                Hari Ini
-              </button>
-              <button
-                type="button"
-                onClick={() => setTapeStartDate((prev) => addDays(prev, 7))}
-                className="p-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 cursor-pointer"
-                aria-label="7 hari berikutnya"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-              <span className="text-sm font-semibold text-slate-800 ml-2">
-                {formatTanggalPendek(tapeDays[0].dateStr)} &ndash;{' '}
-                {formatTanggalPendek(tapeDays[6].dateStr)}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded bg-indigo-500 inline-block" /> Confirmed
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded bg-emerald-500 inline-block" /> Checked-In
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded bg-slate-400 inline-block" /> Checked-Out
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded bg-amber-400 inline-block" /> Tentative
-              </span>
-            </div>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs border-collapse min-w-[720px]">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200">
-                  <th className="text-left px-4 py-3 font-semibold text-slate-700 w-44 sticky left-0 bg-slate-50 z-10 border-r border-slate-200">
-                    Kamar
-                  </th>
-                  {tapeDays.map((day) => (
-                    <th
-                      key={day.dateStr}
-                      className={`px-2 py-2.5 text-center font-semibold border-r border-slate-200 last:border-r-0 ${
-                        day.dateStr === todayStr
-                          ? 'bg-indigo-50 text-indigo-700'
-                          : 'text-slate-600'
-                      }`}
-                    >
-                      <div>{day.labelHari}</div>
-                      <div className="text-[11px] font-normal">{day.labelTgl}</div>
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {activeRoomsList.length === 0 ? (
-                  <tr>
-                    <td colSpan={8} className="p-8 text-center text-slate-500">
-                      Belum ada kamar aktif.
-                    </td>
-                  </tr>
-                ) : (
-                  activeRoomsList.map((room) => {
-                    const roomReservations = reservations.filter(
-                      (r) =>
-                        r.roomId === room.id &&
-                        ['CONFIRMED', 'TENTATIVE', 'CHECKED_IN', 'CHECKED_OUT'].includes(
-                          r.status
-                        )
-                    )
-
-                    return (
-                      <tr key={room.id} className="hover:bg-slate-50/50">
-                        <td className="px-4 py-3 sticky left-0 bg-white z-10 border-r border-slate-200">
-                          <div className="flex items-center justify-between gap-2">
-                            <div>
-                              <div className="font-semibold text-slate-900">
-                                Kamar {room.nomor}
-                              </div>
-                              <div className="text-[11px] text-slate-500">
-                                {room.roomType?.nama || '-'}
-                              </div>
-                            </div>
-                            <span
-                              className={`w-2 h-2 rounded-full ${
-                                room.status === 'TERISI'
-                                  ? 'bg-emerald-500'
-                                  : room.status === 'OUT_OF_ORDER' ||
-                                      room.status === 'MAINTENANCE'
-                                    ? 'bg-red-500'
-                                    : 'bg-slate-300'
-                              }`}
-                              title={room.status}
-                            />
-                          </div>
-                        </td>
-
-                        {tapeDays.map((day) => {
-                          const booking = roomReservations.find((r) => {
-                            const ci = normalizeDayKey(r.tanggalCheckIn)
-                            const co = normalizeDayKey(r.tanggalCheckOut)
-                            return ci <= day.dateStr && day.dateStr < co
-                          })
-
-                          if (!booking) {
-                            return (
-                              <td
-                                key={day.dateStr}
-                                className="p-1.5 border-r border-slate-100 last:border-r-0 text-center"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => openCreateModal(false, room.id, day.dateStr)}
-                                  title={`Buat reservasi Kamar ${room.nomor} (${day.labelTgl})`}
-                                  className="w-full h-10 rounded-md border border-dashed border-transparent hover:border-indigo-300 hover:bg-indigo-50/60 text-slate-300 hover:text-indigo-600 transition flex items-center justify-center cursor-pointer"
-                                >
-                                  <Plus className="w-3.5 h-3.5" />
-                                </button>
-                              </td>
-                            )
-                          }
-
-                          const blockColor =
-                            booking.status === 'CHECKED_IN'
-                              ? 'bg-emerald-500 hover:bg-emerald-600 text-white'
-                              : booking.status === 'CONFIRMED'
-                                ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
-                                : booking.status === 'TENTATIVE'
-                                  ? 'bg-amber-400 hover:bg-amber-500 text-slate-900'
-                                  : 'bg-slate-400 hover:bg-slate-500 text-white'
-
-                          return (
-                            <td
-                              key={day.dateStr}
-                              className="p-1.5 border-r border-slate-100 last:border-r-0"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => setSelectedBlock(booking)}
-                                className={`w-full h-10 px-2 rounded-md text-left shadow-xs transition truncate cursor-pointer ${blockColor}`}
-                                title={`${booking.guest?.nama} (${booking.kodeBooking})`}
-                              >
-                                <div className="font-semibold truncate text-[11px] leading-tight">
-                                  {booking.guest?.nama || 'Tamu'}
-                                </div>
-                                <div className="text-[10px] opacity-90 truncate">
-                                  {booking.kodeBooking}
-                                </div>
-                              </button>
-                            </td>
-                          )
-                        })}
-                      </tr>
-                    )
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
         </div>
       )}
 
@@ -2263,9 +2038,9 @@ export default function ReservasiPage() {
                   onChange={(event) => setCheckOutPaymentMethod(event.target.value)}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2"
                 >
-                  {['TUNAI', 'TRANSFER', 'QRIS', 'KARTU_KREDIT', 'KARTU_DEBIT'].map((method) => (
-                    <option key={method} value={method}>
-                      {method.replace(/_/g, ' ')}
+                  {PAYMENT_METHOD_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
                     </option>
                   ))}
                 </select>
@@ -2307,115 +2082,6 @@ export default function ReservasiPage() {
               </button>
             </div>
           </section>
-        </div>
-      )}
-
-      {/* Modal: Detail Booking Block from Tape Chart */}
-      {selectedBlock && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4">
-            <div className="flex items-start justify-between">
-              <div>
-                <span
-                  className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium border ${getStatusBadge(
-                    selectedBlock.status
-                  )}`}
-                >
-                  {getStatusLabel(selectedBlock.status)}
-                </span>
-                <h3 className="text-lg font-bold text-slate-900 mt-1">
-                  {selectedBlock.guest?.nama}
-                </h3>
-                <p className="text-xs font-mono text-slate-500">{selectedBlock.kodeBooking}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedBlock(null)}
-                className="p-1 rounded hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="w-5 h-5 text-slate-500" />
-              </button>
-            </div>
-
-            <div className="bg-slate-50 rounded-xl p-3.5 text-sm space-y-1.5">
-              <div className="flex justify-between gap-4">
-                <span className="text-slate-500 shrink-0">Alamat</span>
-                <span className="text-right">{formatGuestAddress(selectedBlock.guest?.alamat)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Kamar</span>
-                <span className="font-semibold">
-                  Kamar {selectedBlock.room?.nomor || '-'} ({selectedBlock.room?.roomType?.nama})
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Check-In</span>
-                <span>{formatTanggalPendek(selectedBlock.tanggalCheckIn)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Check-Out</span>
-                <span>{formatTanggalPendek(selectedBlock.tanggalCheckOut)}</span>
-              </div>
-              {financialUnlocked ? (
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Total Tagihan</span>
-                  <span className="font-semibold text-indigo-700">
-                    {formatRupiah(selectedBlock.totalKeseluruhan)}
-                  </span>
-                </div>
-              ) : (
-                <div className="space-y-1">
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Dibayar</span>
-                    <span>{formatRupiah(selectedBlock.folio?.totalPayment ?? 0)}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Sisa tagihan</span>
-                    <span>{formatRupiah(selectedBlock.folio?.balance ?? 0)}</span>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-wrap justify-end gap-2 pt-2">
-              {selectedBlock.folio?.id && (
-                <Link
-                  href={`/folio?id=${selectedBlock.folio.id}`}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-indigo-50 text-indigo-700 hover:bg-indigo-100 rounded-lg border border-indigo-200"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Buka Folio</span>
-                </Link>
-              )}
-              {(selectedBlock.status === 'CONFIRMED' || selectedBlock.status === 'TENTATIVE') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = selectedBlock
-                    setSelectedBlock(null)
-                    setCheckInTarget(target)
-                    setCheckInRoomId(target.roomId || '')
-                    setCheckInGuestAlamat(target.guest?.alamat ?? '')
-                    setCheckInModalError('')
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-emerald-600 text-white hover:bg-emerald-700 rounded-lg cursor-pointer"
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  <span>Check-In</span>
-                </button>
-              )}
-              {selectedBlock.status === 'CHECKED_IN' && (
-                <button
-                  type="button"
-                  onClick={() => requestCheckOut(selectedBlock, true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-800 text-white hover:bg-slate-900 rounded-lg cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>Check-Out</span>
-                </button>
-              )}
-            </div>
-          </div>
         </div>
       )}
     </div>

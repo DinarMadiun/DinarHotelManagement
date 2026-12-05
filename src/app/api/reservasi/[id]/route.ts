@@ -23,6 +23,7 @@ import {
   recalculateFolio,
 } from '@/lib/reservasi-folio'
 import { ensurePrismaReservationKunjungan } from '@/lib/visit-folio'
+import { isAllowedPaymentMethod } from '@/lib/cash-basis'
 import { isAfterNoonWib } from '@/lib/wib-time'
 import { hasTariffOverride } from '@/lib/reservation-input'
 
@@ -349,6 +350,12 @@ export async function PUT(
                 typeof body.paymentMetode === 'string' ? body.paymentMetode.trim() : ''
               if (!metode) {
                 throw new HttpError('Metode pembayaran biaya late check-out wajib diisi', 400)
+              }
+              if (!isAllowedPaymentMethod(metode)) {
+                throw new HttpError(
+                  'Metode pembayaran baru harus Tunai, Transfer, atau RedDoorz',
+                  400
+                )
               }
               const feeCharge = await tx.folioCharge.create({
                 data: {

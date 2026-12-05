@@ -3,15 +3,22 @@
 import { useEffect, useState } from 'react'
 import {
   AlertCircle,
+  BookOpen,
   Building2,
   CheckCircle2,
   Clock,
   History,
   Percent,
   Save,
+  Wallet,
 } from 'lucide-react'
 import { formatPersen, formatTanggalPendek } from '@/lib/format'
 import { useFinancialKey } from '@/components/FinancialKeyContext'
+import {
+  BUKU_TAMU_RESET_PERIOD_OPTIONS,
+  SETORAN_RUMUS_MODE_OPTIONS,
+} from '@/lib/property-settings'
+import { formatBukuTamuDisplay } from '@/lib/sequence-number'
 
 interface PropertyData {
   id: string
@@ -26,7 +33,15 @@ interface PropertyData {
   mataUang: string
   telepon: string | null
   email: string | null
+  rekeningTransfer?: string | null
+  namaPenandatangan?: string | null
   lateCheckOutPct: number
+  setoranRumusMode?: string
+  kasAwalSetoran?: number
+  bukuTamuPrefix?: string
+  bukuTamuZeroPad?: number
+  bukuTamuResetPeriod?: string
+  bukuTamuStartingNumber?: number
 }
 
 interface TaxConfigData {
@@ -49,6 +64,15 @@ interface PropertyFormState {
   cutOffHariBisnis: string
   telepon: string
   email: string
+  rekeningTransfer: string
+  namaPenandatangan: string
+  lateCheckOutPct: string
+  setoranRumusMode: string
+  kasAwalSetoran: string
+  bukuTamuPrefix: string
+  bukuTamuZeroPad: string
+  bukuTamuResetPeriod: string
+  bukuTamuStartingNumber: string
 }
 
 interface TaxFormState {
@@ -85,9 +109,18 @@ export default function PropertiPage() {
     zonaWaktu: 'Asia/Jakarta',
     jamCheckIn: '14:00',
     jamCheckOut: '12:00',
-    cutOffHariBisnis: '06:00',
+    cutOffHariBisnis: '00:00',
     telepon: '',
     email: '',
+    rekeningTransfer: '',
+    namaPenandatangan: '',
+    lateCheckOutPct: '10',
+    setoranRumusMode: 'TUNAI_MIN_TUNAI_EXPENSE',
+    kasAwalSetoran: '0',
+    bukuTamuPrefix: '',
+    bukuTamuZeroPad: '0',
+    bukuTamuResetPeriod: 'YEARLY',
+    bukuTamuStartingNumber: '1',
   })
 
   const [taxForm, setTaxForm] = useState<TaxFormState>({
@@ -138,9 +171,31 @@ export default function PropertiPage() {
             zonaWaktu: prop.zonaWaktu || 'Asia/Jakarta',
             jamCheckIn: prop.jamCheckIn || '14:00',
             jamCheckOut: prop.jamCheckOut || '12:00',
-            cutOffHariBisnis: prop.cutOffHariBisnis || '06:00',
+            cutOffHariBisnis: prop.cutOffHariBisnis || '00:00',
             telepon: prop.telepon ?? '',
             email: prop.email ?? '',
+            rekeningTransfer: prop.rekeningTransfer ?? '',
+            namaPenandatangan: prop.namaPenandatangan ?? '',
+            lateCheckOutPct:
+              typeof prop.lateCheckOutPct === 'number'
+                ? String(prop.lateCheckOutPct)
+                : '10',
+            setoranRumusMode:
+              prop.setoranRumusMode || 'TUNAI_MIN_TUNAI_EXPENSE',
+            kasAwalSetoran:
+              typeof prop.kasAwalSetoran === 'number'
+                ? String(Math.round(prop.kasAwalSetoran))
+                : '0',
+            bukuTamuPrefix: prop.bukuTamuPrefix ?? '',
+            bukuTamuZeroPad:
+              typeof prop.bukuTamuZeroPad === 'number'
+                ? String(prop.bukuTamuZeroPad)
+                : '0',
+            bukuTamuResetPeriod: prop.bukuTamuResetPeriod || 'YEARLY',
+            bukuTamuStartingNumber:
+              typeof prop.bukuTamuStartingNumber === 'number'
+                ? String(prop.bukuTamuStartingNumber)
+                : '1',
           })
         }
 
@@ -165,7 +220,7 @@ export default function PropertiPage() {
     return () => {
       active = false
     }
-  }, [])
+  }, [financialUnlocked])
 
   async function handleSaveProperty(e: React.FormEvent) {
     e.preventDefault()
@@ -176,7 +231,27 @@ export default function PropertiPage() {
       const res = await fetch('/api/properti', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(propertyForm),
+        body: JSON.stringify({
+          nama: propertyForm.nama,
+          alamat: propertyForm.alamat,
+          kota: propertyForm.kota,
+          provinsi: propertyForm.provinsi,
+          zonaWaktu: propertyForm.zonaWaktu,
+          jamCheckIn: propertyForm.jamCheckIn,
+          jamCheckOut: propertyForm.jamCheckOut,
+          cutOffHariBisnis: propertyForm.cutOffHariBisnis,
+          telepon: propertyForm.telepon,
+          email: propertyForm.email,
+          rekeningTransfer: propertyForm.rekeningTransfer,
+          namaPenandatangan: propertyForm.namaPenandatangan,
+          lateCheckOutPct: Number(propertyForm.lateCheckOutPct),
+          setoranRumusMode: propertyForm.setoranRumusMode,
+          kasAwalSetoran: Number(propertyForm.kasAwalSetoran),
+          bukuTamuPrefix: propertyForm.bukuTamuPrefix,
+          bukuTamuZeroPad: Number(propertyForm.bukuTamuZeroPad),
+          bukuTamuResetPeriod: propertyForm.bukuTamuResetPeriod,
+          bukuTamuStartingNumber: Number(propertyForm.bukuTamuStartingNumber),
+        }),
       })
       const data = await res.json()
 
@@ -190,6 +265,9 @@ export default function PropertiPage() {
 
       if (data.property) {
         const p: PropertyData = data.property
+        if (typeof p.lateCheckOutPct === 'number') {
+          setLateCheckOutPct(p.lateCheckOutPct)
+        }
         setPropertyForm({
           nama: p.nama ?? '',
           alamat: p.alamat ?? '',
@@ -198,9 +276,26 @@ export default function PropertiPage() {
           zonaWaktu: p.zonaWaktu || 'Asia/Jakarta',
           jamCheckIn: p.jamCheckIn || '14:00',
           jamCheckOut: p.jamCheckOut || '12:00',
-          cutOffHariBisnis: p.cutOffHariBisnis || '06:00',
+          cutOffHariBisnis: p.cutOffHariBisnis || '00:00',
           telepon: p.telepon ?? '',
           email: p.email ?? '',
+          rekeningTransfer: p.rekeningTransfer ?? '',
+          namaPenandatangan: p.namaPenandatangan ?? '',
+          lateCheckOutPct:
+            typeof p.lateCheckOutPct === 'number' ? String(p.lateCheckOutPct) : '10',
+          setoranRumusMode: p.setoranRumusMode || 'TUNAI_MIN_TUNAI_EXPENSE',
+          kasAwalSetoran:
+            typeof p.kasAwalSetoran === 'number'
+              ? String(Math.round(p.kasAwalSetoran))
+              : '0',
+          bukuTamuPrefix: p.bukuTamuPrefix ?? '',
+          bukuTamuZeroPad:
+            typeof p.bukuTamuZeroPad === 'number' ? String(p.bukuTamuZeroPad) : '0',
+          bukuTamuResetPeriod: p.bukuTamuResetPeriod || 'YEARLY',
+          bukuTamuStartingNumber:
+            typeof p.bukuTamuStartingNumber === 'number'
+              ? String(p.bukuTamuStartingNumber)
+              : '1',
         })
       }
 
@@ -392,7 +487,7 @@ export default function PropertiPage() {
                   onChange={(e) =>
                     setPropertyForm((prev) => ({ ...prev, nama: e.target.value }))
                   }
-                  placeholder="Contoh: Hotel Nusantara"
+                  placeholder="Contoh: Hotel Din.Ar"
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
@@ -471,6 +566,28 @@ export default function PropertiPage() {
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-sm font-medium text-slate-700 mb-1">
+                  Nama Penandatangan Kuitansi
+                </label>
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={propertyForm.namaPenandatangan}
+                  onChange={(e) =>
+                    setPropertyForm((prev) => ({
+                      ...prev,
+                      namaPenandatangan: e.target.value,
+                    }))
+                  }
+                  placeholder="Contoh: Ibu Rina (Manajer Operasional)"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                <p className="mt-1 text-xs text-slate-500">
+                  Jika diisi, nama ini dicetak di bagian tanda tangan kuitansi kunjungan tamu.
+                </p>
+              </div>
             </div>
 
             <div className="pt-3 border-t border-slate-100">
@@ -478,7 +595,7 @@ export default function PropertiPage() {
                 <Clock className="w-3.5 h-3.5" />
                 <span>Operasional &amp; Zona Waktu</span>
               </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
                 <div className="sm:col-span-2 lg:col-span-1">
                   <label className="block text-sm font-medium text-slate-700 mb-1">
                     Zona Waktu
@@ -551,7 +668,201 @@ export default function PropertiPage() {
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                    Late Check-Out (%)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.5"
+                    value={propertyForm.lateCheckOutPct}
+                    onChange={(e) =>
+                      setPropertyForm((prev) => ({
+                        ...prev,
+                        lateCheckOutPct: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
               </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5 mb-3">
+                <Wallet className="w-3.5 h-3.5" />
+                <span>Setoran &amp; Rekening Transfer</span>
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="sm:col-span-2">
+                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                    Rekening Transfer Hotel
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={500}
+                    value={propertyForm.rekeningTransfer}
+                    onChange={(e) =>
+                      setPropertyForm((prev) => ({
+                        ...prev,
+                        rekeningTransfer: e.target.value,
+                      }))
+                    }
+                    placeholder="Contoh: BCA 1234567890 a.n. Hotel Din.Ar"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                    Rumus Setoran Kas
+                  </label>
+                  <select
+                    value={propertyForm.setoranRumusMode}
+                    onChange={(e) =>
+                      setPropertyForm((prev) => ({
+                        ...prev,
+                        setoranRumusMode: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    {SETORAN_RUMUS_MODE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                    Kas Awal Setoran (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={propertyForm.kasAwalSetoran}
+                    onChange={(e) =>
+                      setPropertyForm((prev) => ({
+                        ...prev,
+                        kasAwalSetoran: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5 mb-3">
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>Format Penomoran Buku Tamu</span>
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                    Prefix Buku Tamu
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={20}
+                    value={propertyForm.bukuTamuPrefix}
+                    onChange={(e) =>
+                      setPropertyForm((prev) => ({
+                        ...prev,
+                        bukuTamuPrefix: e.target.value,
+                      }))
+                    }
+                    placeholder="Contoh: BT-"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                    Zero Padding (0–12)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="12"
+                    step="1"
+                    value={propertyForm.bukuTamuZeroPad}
+                    onChange={(e) =>
+                      setPropertyForm((prev) => ({
+                        ...prev,
+                        bukuTamuZeroPad: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                    Periode Reset
+                  </label>
+                  <select
+                    value={propertyForm.bukuTamuResetPeriod}
+                    onChange={(e) =>
+                      setPropertyForm((prev) => ({
+                        ...prev,
+                        bukuTamuResetPeriod: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    {BUKU_TAMU_RESET_PERIOD_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                    Nomor Awal
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={propertyForm.bukuTamuStartingNumber}
+                    onChange={(e) =>
+                      setPropertyForm((prev) => ({
+                        ...prev,
+                        bukuTamuStartingNumber: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Hanya berlaku saat counter periode pertama kali dibuat.
+                  </p>
+                </div>
+              </div>
+              <p className="mt-2 text-xs text-slate-500">
+                Pratinjau nomor:{' '}
+                <span className="font-mono font-semibold text-slate-800">
+                  {formatBukuTamuDisplay(
+                    Math.max(1, Math.trunc(Number(propertyForm.bukuTamuStartingNumber) || 1)),
+                    {
+                      prefix: propertyForm.bukuTamuPrefix,
+                      zeroPad: Math.min(
+                        12,
+                        Math.max(0, Math.trunc(Number(propertyForm.bukuTamuZeroPad) || 0))
+                      ),
+                    }
+                  )}
+                </span>
+              </p>
             </div>
 
             <div className="pt-2 flex justify-end">
