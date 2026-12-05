@@ -22,9 +22,11 @@ import {
 } from '@/lib/daily-metrics'
 import {
   getTodayWibBusinessDate,
+  extractWibWallClock,
   getUtcDateKey,
   getWibBusinessDayBounds,
 } from '@/lib/wib-time'
+import { discountForStayNight } from '@/lib/reservation-pricing'
 import {
   calculateCashBasisSummary,
   calculateCashVariance,
@@ -542,8 +544,19 @@ export async function POST(request: NextRequest) {
             folio = { ...createdFolio, charges: [] }
           }
 
+          const checkInDate = extractWibWallClock(res.tanggalCheckIn).dateStr
+          const nightIndex = Math.round(
+            (Date.parse(`${tanggal}T00:00:00Z`) -
+              Date.parse(`${checkInDate}T00:00:00Z`)) /
+              (24 * 60 * 60 * 1000)
+          )
+          const discount = discountForStayNight(
+            Math.round(res.diskonNominal ?? 0),
+            res.jumlahMalam,
+            nightIndex
+          )
           const taxResult = calculateTaxAndService({
-            baseAmount: Math.round(res.tarifPerMalam),
+            baseAmount: Math.max(0, Math.round(res.tarifPerMalam) - discount),
             pajakDaerahPct: 0,
             serviceChargePct: 0,
             modeHarga: 'EXCLUSIVE',

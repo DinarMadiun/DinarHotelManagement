@@ -3,6 +3,7 @@ import { prisma } from './prisma'
 import { calculateTaxAndService, TaxCalculationResult } from './calculations'
 import { decryptText } from './crypto'
 import { maskIdentitas } from './format'
+export { calculateRoomTypeTariff } from './reservation-pricing'
 
 export type DbClient = Prisma.TransactionClient | typeof prisma
 
@@ -35,41 +36,6 @@ export async function getActiveTaxConfig(db: DbClient = prisma): Promise<ActiveT
     serviceChargePct: 0,
     modeHarga: config?.modeHarga === 'INCLUSIVE' ? 'INCLUSIVE' : 'EXCLUSIVE',
   }
-}
-
-export interface RoomTypeTariffInput {
-  tarifDasar: number
-  tarifLebih2Tamu: number
-  jumlahDewasa: number
-  jumlahAnak: number
-  over2RateMode: 'REPLACEMENT' | 'SURCHARGE'
-  childrenCountTowardOver2: boolean
-}
-
-export function calculateRoomTypeTariff(input: RoomTypeTariffInput): number {
-  const baseRate = Math.round(input.tarifDasar)
-  const overTwoRate = Math.round(input.tarifLebih2Tamu)
-  if (
-    !Number.isSafeInteger(baseRate) ||
-    !Number.isSafeInteger(overTwoRate) ||
-    !Number.isSafeInteger(input.jumlahDewasa) ||
-    !Number.isSafeInteger(input.jumlahAnak) ||
-    input.jumlahDewasa < 0 ||
-    input.jumlahAnak < 0
-  ) {
-    throw new TypeError('Tarif kamar and guest counts must be finite numbers.')
-  }
-
-  const guestCount =
-    input.jumlahDewasa +
-    (input.childrenCountTowardOver2 ? input.jumlahAnak : 0)
-  if (guestCount <= 2) return Math.max(0, baseRate)
-  return Math.max(
-    0,
-    Math.round(
-      input.over2RateMode === 'SURCHARGE' ? baseRate + overTwoRate : overTwoRate
-    )
-  )
 }
 
 export function calculateLateCheckOutFee(roomBase: number): number {

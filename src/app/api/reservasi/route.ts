@@ -11,7 +11,7 @@ import {
   FINANCIAL_UNLOCK_COOKIE,
   isFinancialUnlocked,
 } from '@/lib/financial-unlock'
-import { hitungJumlahMalam } from '@/lib/format'
+import { hitungJumlahMalam, parseDateOnlyWib } from '@/lib/format'
 import { validateGuestAddress } from '@/lib/guest-validation'
 import { calculateTaxAndService } from '@/lib/calculations'
 import {
@@ -19,7 +19,6 @@ import {
 } from '@/lib/sequence-number'
 import {
   HttpError,
-  calculateRoomTypeTariff,
   computeReservationTotals,
   findRoomConflict,
   generateReferenceCode,
@@ -27,6 +26,23 @@ import {
   maskGuestIdentity,
   recalculateFolio,
 } from '@/lib/reservasi-folio'
+import { calculateReservationRoomPrices, discountForStayNight } from '@/lib/reservation-pricing'
+import {
+  DISCOUNT_FINANCIAL_KEY_MESSAGE,
+  isDiscountAboveFreeLimit,
+} from '@/lib/policy'
+import {
+  hasTariffOverride,
+  validateNominalDiscount,
+} from '@/lib/reservation-input'
+
+function parseReservationDate(value: unknown): Date {
+  if (typeof value !== 'string') return new Date(Number.NaN)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return parseDateOnlyWib(value) ?? new Date(Number.NaN)
+  }
+  return new Date(value)
+}
 
 export async function GET(request: NextRequest) {
   const auth = await authorizeApi('reservasi.read')
@@ -51,8 +67,8 @@ export async function GET(request: NextRequest) {
         )
       }
 
-      const checkInDate = new Date(checkInParam)
-      const checkOutDate = new Date(checkOutParam)
+      const checkInDate = parseReservationDate(checkInParam)
+      const checkOutDate = parseReservationDate(checkOutParam)
 
       if (
         Number.isNaN(checkInDate.getTime()) ||
@@ -153,12 +169,10 @@ export async function POST(request: NextRequest) {
       guestId,
       roomId,
       roomIds,
-      ratePlanId,
       tanggalCheckIn,
       tanggalCheckOut,
       jumlahDewasa = 1,
       jumlahAnak = 0,
-      tarifPerMalam: tarifOverrideInput,
       sumberBooking = 'WALK_IN',
       namaOta,
       komisiOtaPct,
@@ -175,6 +189,10 @@ export async function POST(request: NextRequest) {
       guestAlamat,
     } = body
 
+    if (hasTariffOverride(body)) {
+      return NextResponse.json({ error: 'Override tarif per malam tidak diperbolehkan' }, { status: 400 })
+    }
+
     if (!guestId || !tanggalCheckIn || !tanggalCheckOut) {
       return NextResponse.json(
         { error: 'guestId, tanggalCheckIn, dan tanggalCheckOut wajib diisi' },
@@ -182,8 +200,8 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const ci = new Date(tanggalCheckIn)
-    const co = new Date(tanggalCheckOut)
+    const ci = parseReservationDate(tanggalCheckIn)
+    const co = parseReservationDate(tanggalCheckOut)
     if (Number.isNaN(ci.getTime()) || Number.isNaN(co.getTime())) {
       return NextResponse.json(
         { error: 'Format tanggal check-in atau check-out tidak valid' },
@@ -221,9 +239,9 @@ export async function POST(request: NextRequest) {
           .filter(Boolean)
       )
     )
-    if (walkIn && selectedRoomIds.length === 0) {
+    if (selectedRoomIds.length === 0) {
       return NextResponse.json(
-        { error: 'Kamar wajib dipilih untuk reservasi walk-in' },
+        { error: 'Pilih setidaknya satu kamar untuk menghitung tarif reservasi' },
         { status: 400 }
       )
     }
@@ -236,31 +254,19 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const hasOverride =
-      tarifOverrideInput !== undefined &&
-      tarifOverrideInput !== null &&
-      tarifOverrideInput !== ''
-    const tarifOverride = hasOverride ? Number(tarifOverrideInput) : undefined
-    if (hasOverride && (!Number.isFinite(tarifOverride) || tarifOverride! < 0)) {
-      return NextResponse.json({ error: 'Tarif override tidak valid' }, { status: 400 })
-    }
-
     const pctDiscount = diskonPct === undefined || diskonPct === '' ? 0 : Number(diskonPct)
-    const rawNomDiscount =
-      diskonNominal === undefined || diskonNominal === '' ? 0 : Number(diskonNominal)
-    const nomDiscount = Math.round(rawNomDiscount)
     if (!Number.isFinite(pctDiscount) || pctDiscount < 0 || pctDiscount > 100) {
-      return NextResponse.json({ error: 'Persentase diskon harus antara 0 dan 100' }, { status: 400 })
+      return NextResponse.json({ error: 'Persentase diskon tidak valid; gunakan nominal Rupiah' }, { status: 400 })
     }
-    if (!Number.isFinite(rawNomDiscount) || rawNomDiscount < 0) {
-      return NextResponse.json({ error: 'Nominal diskon tidak valid' }, { status: 400 })
+    if (pctDiscount > 0) {
+      return NextResponse.json({ error: 'Diskon persen tidak didukung; gunakan nominal Rupiah' }, { status: 400 })
     }
-    if ((pctDiscount > 0 || nomDiscount > 0) && (!alasanDiskon || !String(alasanDiskon).trim())) {
-      return NextResponse.json(
-        { error: 'Alasan diskon wajib diisi jika memberikan diskon' },
-        { status: 400 }
-      )
+    const discountValidation = validateNominalDiscount(diskonNominal, alasanDiskon)
+    if (!discountValidation.valid) {
+      return NextResponse.json({ error: discountValidation.message }, { status: 400 })
     }
+    const nomDiscount = discountValidation.amount
+    const discountReason = discountValidation.reason
 
     const commissionPct = komisiOtaPct === undefined || komisiOtaPct === '' ? 0 : Number(komisiOtaPct)
     if (!Number.isFinite(commissionPct) || commissionPct < 0 || commissionPct > 100) {
@@ -349,21 +355,46 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      const requestedRatePlan = ratePlanId
-        ? await tx.ratePlan.findUnique({ where: { id: ratePlanId } })
-        : null
-      if (ratePlanId && !requestedRatePlan) {
-        throw new HttpError('Rate plan tidak ditemukan', 404)
+      const tariffs = await tx.roomTypeTariff.findMany({
+        where: {
+          roomTypeId: { in: rooms.map((room) => room.roomTypeId) },
+          berlakuSejak: { lte: ci },
+        },
+        orderBy: { berlakuSejak: 'desc' },
+      })
+      const latestTariffByRoomType = new Map<string, (typeof tariffs)[number]>()
+      for (const tariff of tariffs) {
+        if (!latestTariffByRoomType.has(tariff.roomTypeId)) {
+          latestTariffByRoomType.set(tariff.roomTypeId, tariff)
+        }
+      }
+
+      let pricing
+      try {
+        pricing = calculateReservationRoomPrices({
+          rooms: rooms.map((room) => ({
+            id: room.id,
+            nomor: room.nomor,
+            roomTypeId: room.roomTypeId,
+            roomTypeNama: room.roomType.nama,
+            tariff: latestTariffByRoomType.get(room.roomTypeId) ?? null,
+          })),
+          nights: jumlahMalam,
+          adults,
+          children,
+          discount: nomDiscount,
+          over2RateMode: property?.over2RateMode === 'SURCHARGE' ? 'SURCHARGE' : 'REPLACEMENT',
+          childrenCountTowardOver2: property?.childrenCountTowardOver2 ?? true,
+        })
+      } catch (error) {
+        if (error instanceof Error) throw new HttpError(error.message, 400)
+        throw error
+      }
+      if (isDiscountAboveFreeLimit(pricing.discount, pricing.subtotal) && !unlocked) {
+        throw new HttpError(DISCOUNT_FINANCIAL_KEY_MESSAGE, 403)
       }
 
       const taxConfig = await getActiveTaxConfig(tx)
-      const bookingRooms = rooms.length
-        ? rooms
-        : [null]
-      const nominalDiscountShares = bookingRooms.map((_, index) => {
-        const each = Math.floor(nomDiscount / bookingRooms.length)
-        return each + (index === 0 ? nomDiscount - each * bookingRooms.length : 0)
-      })
       const created: Array<{
         reservation: Awaited<ReturnType<typeof tx.reservation.create>>
         folio: Awaited<ReturnType<typeof tx.folio.create>>
@@ -372,65 +403,14 @@ export async function POST(request: NextRequest) {
         subtotal: number
       }> = []
 
-      for (const [index, assignedRoom] of bookingRooms.entries()) {
-        let roomTariff = null
-        let selectedRatePlan =
-          requestedRatePlan?.roomTypeId === assignedRoom?.roomTypeId
-            ? requestedRatePlan
-            : null
-        if (assignedRoom) {
-          roomTariff = await tx.roomTypeTariff.findFirst({
-            where: {
-              roomTypeId: assignedRoom.roomTypeId,
-              berlakuSejak: { lte: ci },
-            },
-            orderBy: { berlakuSejak: 'desc' },
-          })
-          if (!selectedRatePlan) {
-            selectedRatePlan =
-              (await tx.ratePlan.findFirst({
-                where: {
-                  roomTypeId: assignedRoom.roomTypeId,
-                  aktif: true,
-                  sumber: 'UMUM',
-                },
-                orderBy: { tarifDasar: 'asc' },
-              })) ??
-              (await tx.ratePlan.findFirst({
-                where: { roomTypeId: assignedRoom.roomTypeId, aktif: true },
-                orderBy: { tarifDasar: 'asc' },
-              }))
-          }
-        }
-        const tariffRate = roomTariff
-          ? calculateRoomTypeTariff({
-              tarifDasar: roomTariff.tarifDasar,
-              tarifLebih2Tamu: roomTariff.tarifLebih2Tamu,
-              jumlahDewasa: adults,
-              jumlahAnak: children,
-              over2RateMode:
-                property?.over2RateMode === 'SURCHARGE' ? 'SURCHARGE' : 'REPLACEMENT',
-              childrenCountTowardOver2: property?.childrenCountTowardOver2 ?? true,
-            })
-          : undefined
-        const tarifPerMalam = Math.round(
-          tariffRate ?? tarifOverride ?? selectedRatePlan?.tarifDasar ?? Number.NaN
-        )
-        if (!Number.isFinite(tarifPerMalam) || tarifPerMalam < 0) {
-          throw new HttpError(
-            assignedRoom
-              ? `Tarif untuk kamar ${assignedRoom.nomor} belum tersedia`
-              : 'Tarif per malam atau rate plan wajib diisi dengan benar',
-            400
-          )
-        }
+      for (const [index, assignedRoom] of rooms.entries()) {
+        const roomPrice = pricing.rooms[index]
 
         const { baseTotal, totalDiskon, taxResult } = computeReservationTotals(
           {
-            tarifPerMalam,
+            tarifPerMalam: roomPrice.ratePerNight,
             jumlahMalam,
-            diskonPct: pctDiscount || null,
-            diskonNominal: nominalDiscountShares[index] || null,
+            diskonNominal: roomPrice.discount || null,
             extraBed: Boolean(extraBed),
             biayaExtraBed: numericExtraBed,
             biayaTambahan: numericExtra,
@@ -442,14 +422,14 @@ export async function POST(request: NextRequest) {
             kodeBooking: generateReferenceCode('RES'),
             kunjunganId: visit.id,
             guestId,
-            roomId: assignedRoom?.id ?? null,
-            ratePlanId: selectedRatePlan?.id ?? null,
+            roomId: assignedRoom.id,
+            ratePlanId: null,
             tanggalCheckIn: ci,
             tanggalCheckOut: co,
             jumlahMalam,
             jumlahDewasa: adults,
             jumlahAnak: children,
-            tarifPerMalam,
+            tarifPerMalam: roomPrice.ratePerNight,
             totalTarif: Math.round(taxResult.subtotal),
             totalPajak: Math.round(taxResult.pajak),
             totalServiceCharge: Math.round(taxResult.serviceCharge),
@@ -458,9 +438,9 @@ export async function POST(request: NextRequest) {
             namaOta: namaOta || null,
             komisiOtaPct: commissionPct || null,
             status: finalStatus,
-            diskonPct: pctDiscount || null,
-            diskonNominal: nominalDiscountShares[index] || null,
-            alasanDiskon: alasanDiskon ? String(alasanDiskon).trim() : null,
+            diskonPct: null,
+            diskonNominal: roomPrice.discount || null,
+            alasanDiskon: roomPrice.discount > 0 ? discountReason : null,
             approvedBy: approvedBy || null,
             extraBed: Boolean(extraBed),
             biayaExtraBed: numericExtraBed === null ? null : Math.round(numericExtraBed),
@@ -486,12 +466,15 @@ export async function POST(request: NextRequest) {
           },
         })
 
-        if (walkIn && assignedRoom) {
+        if (walkIn) {
           await tx.room.update({
             where: { id: assignedRoom.id },
             data: { status: 'TERISI' },
           })
-          const perNightBase = Math.round(Math.max(0, baseTotal - totalDiskon) / jumlahMalam)
+          const perNightBase = Math.max(
+            0,
+            roomPrice.ratePerNight - discountForStayNight(roomPrice.discount, jumlahMalam, 0)
+          )
           const firstNight = calculateTaxAndService({
             baseAmount: perNightBase,
             pajakDaerahPct: 0,
@@ -554,7 +537,7 @@ export async function POST(request: NextRequest) {
     })
 
     await Promise.all(
-      result.created.map((item) =>
+      result.created.flatMap((item) => [
         createAuditLog({
           userId: auth.user.id,
           aksi: 'CREATE',
@@ -570,8 +553,25 @@ export async function POST(request: NextRequest) {
             walkIn: Boolean(walkIn),
           },
           keterangan: `Membuat reservasi ${item.reservation.kodeBooking}${walkIn ? ' (Walk-In Check-In)' : ''}`,
-        })
-      )
+        }),
+        ...(item.totalDiskon > 0
+          ? [
+              createAuditLog({
+                userId: auth.user.id,
+                aksi: 'CREATE',
+                entitas: 'ReservationDiscount',
+                entitasId: item.reservation.id,
+                dataAfter: {
+                  reservationId: item.reservation.id,
+                  amount: item.totalDiskon,
+                  reason: discountReason,
+                  userId: auth.user.id,
+                },
+                keterangan: `Potongan harga reservasi ${item.reservation.kodeBooking}: Rp ${item.totalDiskon}`,
+              }),
+            ]
+          : []),
+      ])
     )
 
     const first = result.created[0]

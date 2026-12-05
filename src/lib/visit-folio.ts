@@ -5,6 +5,7 @@ import {
   formatBukuTamuDisplay,
   LockedBukuTamuStore,
 } from './sequence-number'
+import { allocateWholeRupiahProportionally } from './room-price-allocation'
 
 /**
  * Exact FK-safe table deletion order when rolling back an M7 legacy Excel ImportBatch (Item 7).
@@ -55,48 +56,18 @@ export function allocateVisitPaymentAcrossFolios(
     throw new Error('totalPaymentNominal must be a positive amount')
   }
 
-  const sorted = [...targets].sort((a, b) =>
-    a.roomNomor.localeCompare(b.roomNomor, 'id-ID', { numeric: true })
-  )
-  const roundedTargets = sorted.map((item) => {
-    const target = Math.round(item.targetAmount)
-    if (!Number.isSafeInteger(target)) {
-      throw new Error('Every target amount must be a finite safe Rupiah amount')
-    }
-    return Math.max(0, target)
-  })
-  const totalTarget = roundedTargets.reduce((sum, val) => sum + val, 0)
-  if (!Number.isSafeInteger(totalTarget)) {
-    throw new Error('The combined target amount exceeds the supported Rupiah range')
-  }
-
-  if (totalTarget <= 0) {
-    return sorted.map((item, idx) => ({
-      folioId: item.folioId,
-      roomNomor: item.roomNomor,
-      allocatedNominal: idx === 0 ? roundedPayment : 0,
-      isAnchorFolio: idx === 0,
+  return allocateWholeRupiahProportionally(
+    roundedPayment,
+    targets.map((target) => ({
+      id: target.folioId,
+      roomNumber: target.roomNomor,
+      amount: target.targetAmount,
     }))
-  }
-
-  if (roundedPayment === totalTarget) {
-    return sorted.map((item, idx) => ({
-      folioId: item.folioId,
-      roomNomor: item.roomNomor,
-      allocatedNominal: roundedTargets[idx],
-      isAnchorFolio: idx === 0,
-    }))
-  }
-
-  const rawShares = roundedTargets.map((t) => Math.floor((roundedPayment * t) / totalTarget))
-  const distributed = rawShares.reduce((sum, v) => sum + v, 0)
-  rawShares[0] += roundedPayment - distributed
-
-  return sorted.map((item, idx) => ({
-    folioId: item.folioId,
-    roomNomor: item.roomNomor,
-    allocatedNominal: rawShares[idx],
-    isAnchorFolio: idx === 0,
+  ).map((allocation) => ({
+    folioId: allocation.id,
+    roomNomor: allocation.roomNumber,
+    allocatedNominal: allocation.allocatedAmount,
+    isAnchorFolio: allocation.isAnchor,
   }))
 }
 

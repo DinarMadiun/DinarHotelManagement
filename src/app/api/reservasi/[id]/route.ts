@@ -24,6 +24,7 @@ import {
 } from '@/lib/reservasi-folio'
 import { ensurePrismaReservationKunjungan } from '@/lib/visit-folio'
 import { isAfterNoonWib } from '@/lib/wib-time'
+import { hasTariffOverride } from '@/lib/reservation-input'
 
 export async function GET(
   _request: NextRequest,
@@ -85,6 +86,9 @@ export async function PUT(
     )
     const { id } = await params
     const body = await request.json()
+    if (hasTariffOverride(body)) {
+      return NextResponse.json({ error: 'Override tarif per malam tidak diperbolehkan' }, { status: 400 })
+    }
     const { action } = body
     if (
       action === 'CHECK_OUT' &&
@@ -199,24 +203,18 @@ export async function PUT(
             },
             orderBy: { berlakuSejak: 'desc' },
           })
-          const ratePlan = existing.ratePlanId
-            ? await tx.ratePlan.findUnique({ where: { id: existing.ratePlanId } })
-            : null
-          const tarifPerMalam = Math.round(
-            tariff
-              ? calculateRoomTypeTariff({
-                  tarifDasar: tariff.tarifDasar,
-                  tarifLebih2Tamu: tariff.tarifLebih2Tamu,
-                  jumlahDewasa: existing.jumlahDewasa,
-                  jumlahAnak: existing.jumlahAnak,
-                  over2RateMode:
-                    property?.over2RateMode === 'SURCHARGE' ? 'SURCHARGE' : 'REPLACEMENT',
-                  childrenCountTowardOver2: property?.childrenCountTowardOver2 ?? true,
-                })
-              : ratePlan?.roomTypeId === room.roomTypeId
-                ? ratePlan.tarifDasar
-                : existing.tarifPerMalam
-          )
+          if (!tariff) {
+            throw new HttpError(`Tarif untuk kamar ${room.nomor} belum tersedia`, 400)
+          }
+          const tarifPerMalam = calculateRoomTypeTariff({
+            tarifDasar: tariff.tarifDasar,
+            tarifLebih2Tamu: tariff.tarifLebih2Tamu,
+            jumlahDewasa: existing.jumlahDewasa,
+            jumlahAnak: existing.jumlahAnak,
+            over2RateMode:
+              property?.over2RateMode === 'SURCHARGE' ? 'SURCHARGE' : 'REPLACEMENT',
+            childrenCountTowardOver2: property?.childrenCountTowardOver2 ?? true,
+          })
           const taxConfig = await getActiveTaxConfig(tx)
           const { taxResult } = computeReservationTotals(
             {

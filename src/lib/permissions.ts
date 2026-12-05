@@ -119,6 +119,9 @@ export const API_ROUTE_ACCESS_MATRIX = {
     GET: { permission: 'reservasi.read', financialKey: 'optional', csrf: false },
     PUT: { permission: 'reservasi.write', financialKey: 'optional', csrf: true },
   },
+  '/api/reservasi/preview': {
+    GET: { permission: 'reservasi.write', financialKey: 'optional', csrf: false },
+  },
   '/api/tamu': {
     GET: { permission: 'tamu.read', financialKey: 'optional', csrf: false },
     POST: { permission: 'tamu.write', financialKey: 'optional', csrf: true },

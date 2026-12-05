@@ -323,6 +323,7 @@ export function projectVisitReceipt(value: unknown): RecordValue {
               'totalPajak',
               'totalServiceCharge',
               'totalKeseluruhan',
+              'diskonNominal',
               'lateCheckOut',
               'biayaTambahan',
             ],

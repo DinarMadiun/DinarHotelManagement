@@ -81,6 +81,7 @@ export default async function VisitPrintPage({
             totalPajak: true,
             totalServiceCharge: true,
             totalKeseluruhan: true,
+            diskonNominal: true,
             lateCheckOut: true,
             biayaTambahan: true,
             room: { select: { nomor: true, roomType: { select: { nama: true } } } },
@@ -149,6 +150,7 @@ export default async function VisitPrintPage({
     status: string
     actualCheckIn: Date | null
     actualCheckOut: Date | null
+    diskonNominal: number | null
     room: { nomor: string; roomType?: { nama: string } } | null
     folio: {
       totalCharge: number
@@ -228,6 +230,11 @@ export default async function VisitPrintPage({
                   scheduledWibTime(reservation.tanggalCheckOut, String(safeProperty.jamCheckOut ?? '12:00'))
               )}
             </p>
+            {reservation.diskonNominal && reservation.diskonNominal > 0 && (
+              <p className="text-sm text-rose-700">
+                Potongan harga: -{formatRupiah(reservation.diskonNominal)} (sudah diperhitungkan pada biaya kamar)
+              </p>
+            )}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">

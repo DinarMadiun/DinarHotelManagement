@@ -231,6 +231,8 @@ describe('visit receipt projection', () => {
             id: 'reservation-1',
             kodeBooking: 'booking',
             status: 'CHECKED_OUT',
+            diskonNominal: 32000,
+            alasanDiskon: 'Promo internal',
             lateCheckOutWaivedReason: 'hidden waiver',
             room: { nomor: '101', roomType: { nama: 'Deluxe', tarifDasar: 500 } },
             folio: {
@@ -258,6 +260,7 @@ describe('visit receipt projection', () => {
           id: 'reservation-1',
           kodeBooking: 'booking',
           status: 'CHECKED_OUT',
+          diskonNominal: 32000,
           room: { nomor: '101', roomType: { nama: 'Deluxe' } },
           folio: {
             balance: 0,

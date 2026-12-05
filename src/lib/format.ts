@@ -36,6 +36,44 @@ export function formatTanggalWaktuWib(date: Date | string): string {
   }).format(d)
 }
 
+export function parseDateOnlyWib(value: string): Date | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
+  const [year, month, day] = value.split('-').map(Number)
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > new Date(Date.UTC(year, month, 0)).getUTCDate()
+  ) {
+    return null
+  }
+  return new Date(`${value}T00:00:00+07:00`)
+}
+
+export function formatRentangTanggalWib(
+  checkIn: string,
+  checkOut: string,
+  nights: number
+): string {
+  if (!parseDateOnlyWib(checkIn) || !parseDateOnlyWib(checkOut) || nights < 0) return ''
+
+  const format = (value: string) => {
+    const date = parseDateOnlyWib(value)
+    if (!date) return ''
+    return new Intl.DateTimeFormat('id-ID', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'Asia/Jakarta',
+    }).format(date)
+  }
+  const checkInLabel = format(checkIn)
+  const checkOutLabel = format(checkOut)
+  if (!checkInLabel || !checkOutLabel) return ''
+  return `${checkInLabel} → ${checkOutLabel} (${nights} malam)`
+}
+
 export function formatPersen(value: number): string {
   return `${value.toFixed(1)}%`
 }

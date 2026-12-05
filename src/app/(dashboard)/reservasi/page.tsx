@@ -26,6 +26,7 @@ import {
 } from 'lucide-react'
 import {
   formatRupiah,
+  formatRentangTanggalWib,
   formatTanggal,
   formatTanggalPendek,
   hitungJumlahMalam,
@@ -64,16 +65,6 @@ interface Guest {
   flagBlacklist: boolean
 }
 
-interface RatePlan {
-  id: string
-  nama: string
-  roomTypeId: string
-  roomType?: RoomType
-  tarifDasar: number
-  sumber: string
-  aktif: boolean
-}
-
 interface FolioSummary {
   id: string
   nomorFolio: string
@@ -90,8 +81,6 @@ interface Reservation {
   guest: Guest
   roomId: string | null
   room: Room | null
-  ratePlanId: string | null
-  ratePlan: RatePlan | null
   tanggalCheckIn: string
   tanggalCheckOut: string
   jumlahMalam: number
@@ -103,18 +92,28 @@ interface Reservation {
   totalServiceCharge: number
   totalKeseluruhan: number
   sumberBooking: string
-  namaOta: string | null
-  komisiOtaPct: number | null
   status: string
   alasanBatal: string | null
-  diskonPct: number | null
-  diskonNominal: number | null
-  alasanDiskon: string | null
-  extraBed: boolean
-  biayaExtraBed: number | null
-  biayaTambahan: number
   catatan: string | null
   folio?: FolioSummary | null
+}
+
+interface ReservationPricePreview {
+  nights: number
+  subtotal: number
+  discount: number
+  total: number
+  requiresFinancialKey: boolean
+  rooms: Array<{
+    roomId: string
+    roomNumber: string
+    roomTypeName: string
+    ratePerNight: number
+    nights: number
+    subtotal: number
+    discount: number
+    total: number
+  }>
 }
 
 type StatusTab = 'Semua' | 'CONFIRMED' | 'CHECKED_IN' | 'CHECKED_OUT' | 'CANCELLED'
@@ -208,7 +207,6 @@ export default function ReservasiPage() {
   const [reservations, setReservations] = useState<Reservation[]>([])
   const [rooms, setRooms] = useState<Room[]>([])
   const [guests, setGuests] = useState<Guest[]>([])
-  const [ratePlans, setRatePlans] = useState<RatePlan[]>([])
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -234,17 +232,17 @@ export default function ReservasiPage() {
   const [additionalRoomIds, setAdditionalRoomIds] = useState<string[]>([])
   const [availableRooms, setAvailableRooms] = useState<Room[]>([])
   const [checkingAvailability, setCheckingAvailability] = useState(false)
-  const [ratePlanId, setRatePlanId] = useState('')
-  const [tarifOverride, setTarifOverride] = useState('')
   const [sumberBooking, setSumberBooking] = useState('LANGSUNG')
-  const [komisiOtaPct, setKomisiOtaPct] = useState('')
-  const [diskonPct, setDiskonPct] = useState('')
+  const [diskonNominal, setDiskonNominal] = useState('')
   const [alasanDiskon, setAlasanDiskon] = useState('')
-  const [extraBed, setExtraBed] = useState(false)
-  const [biayaExtraBed, setBiayaExtraBed] = useState('100000')
   const [jumlahDewasa, setJumlahDewasa] = useState('1')
   const [jumlahAnak, setJumlahAnak] = useState('0')
   const [catatan, setCatatan] = useState('')
+  const [pricePreviewState, setPricePreviewState] = useState<{
+    query: string
+    preview?: ReservationPricePreview
+    error?: string
+  } | null>(null)
 
   // Action Modals
   const [actionLoading, setActionLoading] = useState(false)
@@ -276,11 +274,10 @@ export default function ReservasiPage() {
       setError('')
     }
     try {
-      const [resReservasi, resKamar, resTamu, resTarif] = await Promise.all([
+      const [resReservasi, resKamar, resTamu] = await Promise.all([
         fetch('/api/reservasi'),
         fetch('/api/kamar'),
         fetch('/api/tamu'),
-        fetch('/api/tarif'),
       ])
 
       if (!resReservasi.ok) {
@@ -288,17 +285,15 @@ export default function ReservasiPage() {
         throw new Error(d.error || 'Gagal memuat data reservasi')
       }
 
-      const [dataRes, dataKamar, dataTamu, dataTarif] = await Promise.all([
+      const [dataRes, dataKamar, dataTamu] = await Promise.all([
         resReservasi.json(),
         resKamar.ok ? resKamar.json() : Promise.resolve({ rooms: [] }),
         resTamu.ok ? resTamu.json() : Promise.resolve({ guests: [] }),
-        resTarif.ok ? resTarif.json() : Promise.resolve({ ratePlans: [] }),
       ])
 
       setReservations(dataRes.reservations || [])
       setRooms(dataKamar.rooms || [])
       setGuests(dataTamu.guests || [])
-      setRatePlans(dataTarif.ratePlans || [])
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Terjadi kesalahan saat memuat data')
     } finally {
@@ -359,48 +354,15 @@ export default function ReservasiPage() {
     setCheckingAvailability(true)
     setRoomId(presetRoomId)
     setAdditionalRoomIds([])
-    setRatePlanId('')
-    setTarifOverride('')
     setSumberBooking(walkInMode ? 'WALK_IN' : 'LANGSUNG')
-    setKomisiOtaPct('')
-    setDiskonPct('')
+    setDiskonNominal('')
     setAlasanDiskon('')
-    setExtraBed(false)
-    setBiayaExtraBed('100000')
     setJumlahDewasa('1')
     setJumlahAnak('0')
     setCatatan('')
+    setPricePreviewState(null)
     setShowCreateModal(true)
   }
-
-  // Filter rate plans relevant to selected room's roomType
-  const selectedRoomObj = useMemo(
-    () => availableRooms.find((r) => r.id === roomId) || rooms.find((r) => r.id === roomId),
-    [availableRooms, rooms, roomId]
-  )
-
-  const filteredRatePlans = useMemo(() => {
-    const active = ratePlans.filter((rp) => rp.aktif)
-    if (!selectedRoomObj) return active
-    const matching = active.filter((rp) => rp.roomTypeId === selectedRoomObj.roomTypeId)
-    return matching.length > 0 ? matching : active
-  }, [ratePlans, selectedRoomObj])
-
-  const effectiveRatePlanId = useMemo(() => {
-    if (!showCreateModal || !selectedRoomObj) return ratePlanId
-    const matching = ratePlans.filter(
-      (rp) => rp.aktif && rp.roomTypeId === selectedRoomObj.roomTypeId
-    )
-    if (matching.length === 0 || matching.some((rp) => rp.id === ratePlanId)) {
-      return ratePlanId
-    }
-    return (matching.find((rp) => rp.sumber === 'UMUM') || matching[0]).id
-  }, [ratePlanId, ratePlans, selectedRoomObj, showCreateModal])
-
-  const selectedRatePlan = useMemo(
-    () => ratePlans.find((rp) => rp.id === effectiveRatePlanId),
-    [effectiveRatePlanId, ratePlans]
-  )
 
   const filteredGuests = useMemo(() => {
     const q = guestSearch.trim().toLowerCase()
@@ -418,27 +380,84 @@ export default function ReservasiPage() {
     [guests, guestId]
   )
 
-  const isOtaBooking = sumberBooking.startsWith('OTA_')
+  const selectedRoomIds = useMemo(
+    () => Array.from(new Set([roomId, ...additionalRoomIds].filter(Boolean))),
+    [additionalRoomIds, roomId]
+  )
 
   const jumlahMalamPreview = useMemo(() => {
     if (!tanggalCheckIn || !tanggalCheckOut) return 0
-    const ci = new Date(`${tanggalCheckIn}T00:00:00`)
-    const co = new Date(`${tanggalCheckOut}T00:00:00`)
+    const ci = new Date(`${tanggalCheckIn}T00:00:00+07:00`)
+    const co = new Date(`${tanggalCheckOut}T00:00:00+07:00`)
     const diff = hitungJumlahMalam(ci, co)
     return diff > 0 ? diff : 0
   }, [tanggalCheckIn, tanggalCheckOut])
 
-  const estimasiSubtotal = useMemo(() => {
-    const rate =
-      tarifOverride.trim() !== ''
-        ? Number(tarifOverride) || 0
-        : selectedRatePlan?.tarifDasar || 0
-    const kamarTotal = Math.round(rate) * jumlahMalamPreview
-    const eb = extraBed ? Number(biayaExtraBed) || 0 : 0
-    const raw = Math.round(kamarTotal + eb)
-    const disc = diskonPct ? Math.round(raw * (Number(diskonPct) / 100)) : 0
-    return Math.round(Math.max(0, raw - disc))
-  }, [tarifOverride, selectedRatePlan, jumlahMalamPreview, extraBed, biayaExtraBed, diskonPct])
+  const dateRangeLabel = useMemo(
+    () => formatRentangTanggalWib(tanggalCheckIn, tanggalCheckOut, jumlahMalamPreview),
+    [tanggalCheckIn, tanggalCheckOut, jumlahMalamPreview]
+  )
+
+  const pricePreviewQuery = useMemo(() => {
+    if (
+      !showCreateModal ||
+      !tanggalCheckIn ||
+      !tanggalCheckOut ||
+      jumlahMalamPreview < 1 ||
+      selectedRoomIds.length === 0
+    ) {
+      return null
+    }
+
+    const query = new URLSearchParams({
+      checkIn: tanggalCheckIn,
+      checkOut: tanggalCheckOut,
+      adults: jumlahDewasa,
+      children: jumlahAnak,
+      discount: diskonNominal.trim() || '0',
+    })
+    for (const id of selectedRoomIds) query.append('roomId', id)
+    return query.toString()
+  }, [
+    showCreateModal,
+    tanggalCheckIn,
+    tanggalCheckOut,
+    jumlahMalamPreview,
+    selectedRoomIds,
+    jumlahDewasa,
+    jumlahAnak,
+    diskonNominal,
+  ])
+  const pricePreview =
+    pricePreviewState?.query === pricePreviewQuery ? pricePreviewState.preview ?? null : null
+  const pricePreviewError =
+    pricePreviewState?.query === pricePreviewQuery ? pricePreviewState.error ?? '' : ''
+  const pricePreviewLoading = Boolean(pricePreviewQuery && !pricePreview && !pricePreviewError)
+
+  useEffect(() => {
+    if (!pricePreviewQuery) return
+
+    let cancelled = false
+    void fetch(`/api/reservasi/preview?${pricePreviewQuery}`)
+      .then(async (response) => {
+        const data = await response.json()
+        if (!response.ok) throw new Error(data.error || 'Gagal menghitung tarif reservasi')
+        if (!cancelled) {
+          setPricePreviewState({ query: pricePreviewQuery, preview: data as ReservationPricePreview })
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setPricePreviewState({
+            query: pricePreviewQuery,
+            error: error instanceof Error ? error.message : 'Gagal menghitung tarif reservasi',
+          })
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [pricePreviewQuery])
 
   async function handleCreateSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -457,17 +476,25 @@ export default function ReservasiPage() {
       setFormError('Tanggal check-out harus setelah tanggal check-in.')
       return
     }
-    const selectedRoomIds = Array.from(new Set([roomId, ...additionalRoomIds].filter(Boolean)))
-    if (isWalkIn && selectedRoomIds.length === 0) {
-      setFormError('Kamar wajib dipilih untuk proses Walk-in Cepat.')
+    if (selectedRoomIds.length === 0) {
+      setFormError('Pilih setidaknya satu kamar untuk menghitung tarif reservasi.')
       return
     }
-    if (selectedRoomIds.length === 0 && !effectiveRatePlanId && !tarifOverride) {
-      setFormError('Pilih Rate Plan atau isi tarif per malam.')
+    const discountAmount = Number(diskonNominal || 0)
+    if (!Number.isSafeInteger(discountAmount) || discountAmount < 0) {
+      setFormError('Nominal potongan harus berupa bilangan Rupiah bulat >= 0.')
       return
     }
-    if (Number(diskonPct) > 0 && !alasanDiskon.trim()) {
-      setFormError('Alasan diskon wajib diisi jika memberikan diskon.')
+    if (discountAmount > 0 && (alasanDiskon.trim().length < 3 || alasanDiskon.trim().length > 100)) {
+      setFormError('Alasan potongan wajib diisi antara 3–100 karakter.')
+      return
+    }
+    if (pricePreviewLoading || !pricePreview || pricePreviewError) {
+      setFormError(pricePreviewError || 'Tunggu sampai estimasi harga selesai dihitung.')
+      return
+    }
+    if (pricePreview.requiresFinancialKey) {
+      setFormError('Potongan di atas 20% perlu Kunci Keuangan')
       return
     }
 
@@ -479,18 +506,13 @@ export default function ReservasiPage() {
         guestAlamat: addressCheck.value ?? undefined,
         roomId: roomId || undefined,
         roomIds: selectedRoomIds,
-        ratePlanId: effectiveRatePlanId || undefined,
-        tarifPerMalam: tarifOverride.trim() !== '' ? Number(tarifOverride) : undefined,
         tanggalCheckIn,
         tanggalCheckOut,
-        jumlahDewasa: Number(jumlahDewasa) || 1,
-        jumlahAnak: Number(jumlahAnak) || 0,
+        jumlahDewasa: Number(jumlahDewasa),
+        jumlahAnak: Number(jumlahAnak),
         sumberBooking,
-        komisiOtaPct: isOtaBooking && komisiOtaPct ? Number(komisiOtaPct) : undefined,
-        diskonPct: diskonPct ? Number(diskonPct) : undefined,
-        alasanDiskon: diskonPct && Number(diskonPct) > 0 ? alasanDiskon.trim() : undefined,
-        extraBed,
-        biayaExtraBed: extraBed ? Number(biayaExtraBed) || 0 : undefined,
+        diskonNominal: discountAmount,
+        alasanDiskon: discountAmount > 0 ? alasanDiskon.trim() : undefined,
         catatan: catatan.trim() || undefined,
       }
 
@@ -838,16 +860,6 @@ export default function ReservasiPage() {
                         </div>
                         <div className="text-xs text-slate-500 mt-0.5">
                           {getSumberLabel(res.sumberBooking)}
-                          {financialUnlocked && res.komisiOtaPct
-                            ? ` (${res.komisiOtaPct}%)`
-                            : ''}
-                        </div>
-                        <div className="flex flex-wrap gap-1 mt-1">
-                          {res.extraBed && (
-                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-purple-50 text-purple-700 border border-purple-200">
-                              Extra Bed
-                            </span>
-                          )}
                         </div>
                       </td>
                       <td className="px-4 py-3.5 align-top">
@@ -1390,13 +1402,18 @@ export default function ReservasiPage() {
                     {jumlahMalamPreview} Malam
                   </div>
                 </div>
+                {dateRangeLabel && (
+                  <p className="sm:col-span-3 -mt-1 text-xs text-slate-600">
+                    {dateRangeLabel}
+                  </p>
+                )}
               </div>
 
-              {/* Pilih Kamar & Rate Plan */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Pilih Kamar */}
+              <div className="grid grid-cols-1 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Pilih Kamar {isWalkIn && <span className="text-red-500">*</span>}
+                    Pilih Kamar <span className="text-red-500">*</span>
                     {checkingAvailability && (
                       <span className="ml-1.5 text-indigo-600 font-normal">
                         (Mengecek...)
@@ -1404,13 +1421,13 @@ export default function ReservasiPage() {
                     )}
                   </label>
                   <select
-                    required={isWalkIn && additionalRoomIds.length === 0}
+                    required
                     value={roomId}
                     onChange={(e) => setRoomId(e.target.value)}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
                   >
                     <option value="">
-                      {isWalkIn ? '-- Pilih Kamar Tersedia --' : '-- Pilih Kamar (Opsional) --'}
+                      {isWalkIn ? '-- Pilih Kamar Tersedia --' : '-- Pilih Kamar --'}
                     </option>
                     {availableRooms.map((rm) => (
                       <option key={rm.id} value={rm.id}>
@@ -1453,28 +1470,10 @@ export default function ReservasiPage() {
                     </fieldset>
                   )}
                 </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Rate Plan <span className="text-red-500">*</span>
-                  </label>
-                  <select
-                    value={effectiveRatePlanId}
-                    onChange={(e) => setRatePlanId(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-                  >
-                    <option value="">-- Pilih Rate Plan --</option>
-                    {filteredRatePlans.map((rp) => (
-                      <option key={rp.id} value={rp.id}>
-                        {rp.nama} ({rp.roomType?.nama}) &ndash; {formatRupiah(rp.tarifDasar)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
               </div>
 
-              {/* Sumber Booking, Komisi OTA, Tarif Override */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {/* Sumber Booking */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Sumber Booking
@@ -1491,71 +1490,36 @@ export default function ReservasiPage() {
                     ))}
                   </select>
                 </div>
-
-                {isOtaBooking && (
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Komisi OTA (%)
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      max="100"
-                      step="0.5"
-                      value={komisiOtaPct}
-                      onChange={(e) => setKomisiOtaPct(e.target.value)}
-                      placeholder="Contoh: 15"
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-                )}
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Override Tarif/Malam (Rp)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={tarifOverride}
-                    onChange={(e) => setTarifOverride(e.target.value)}
-                    placeholder={
-                      selectedRatePlan
-                        ? `Default ${selectedRatePlan.tarifDasar}`
-                        : 'Opsional'
-                    }
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
               </div>
 
-              {/* Diskon */}
+              {/* Potongan harga */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Diskon (%) (Opsional)
+                    Potongan harga (opsional) · Rp
                   </label>
                   <input
                     type="number"
                     min="0"
-                    max="100"
                     step="1"
-                    value={diskonPct}
-                    onChange={(e) => setDiskonPct(e.target.value)}
+                    value={diskonNominal}
+                    onChange={(e) => setDiskonNominal(e.target.value)}
                     placeholder="0"
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Alasan Diskon {Number(diskonPct) > 0 && <span className="text-red-500">*</span>}
+                    Alasan potongan {Number(diskonNominal) > 0 && <span className="text-red-500">*</span>}
                   </label>
                   <input
                     type="text"
-                    required={Number(diskonPct) > 0}
+                    required={Number(diskonNominal) > 0}
+                    minLength={3}
+                    maxLength={100}
                     value={alasanDiskon}
                     onChange={(e) => setAlasanDiskon(e.target.value)}
-                    placeholder="Contoh: Promo Member / Corporate Rate"
+                    placeholder="3–100 karakter"
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
@@ -1583,33 +1547,7 @@ export default function ReservasiPage() {
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
-                <div className="col-span-2 flex flex-wrap gap-4 pt-4">
-                  <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={extraBed}
-                      onChange={(e) => setExtraBed(e.target.checked)}
-                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                    />
-                    <span>Extra Bed</span>
-                  </label>
-                </div>
               </div>
-
-              {extraBed && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Biaya Extra Bed (Rp)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={biayaExtraBed}
-                    onChange={(e) => setBiayaExtraBed(e.target.value)}
-                    className="w-full sm:w-64 px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-              )}
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -1624,14 +1562,54 @@ export default function ReservasiPage() {
                 />
               </div>
 
-              {/* Estimasi Summary */}
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                <div className="text-xs text-slate-600">
-                  Estimasi Subtotal Sebelum Pajak &amp; Service Charge ({jumlahMalamPreview} malam)
-                </div>
-                <div className="text-lg font-bold text-indigo-700">
-                  {formatRupiah(estimasiSubtotal)}
-                </div>
+              {/* Server-calculated price preview */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3" aria-live="polite">
+                <h3 className="text-sm font-semibold text-slate-800">Rincian harga menginap</h3>
+                {pricePreviewLoading && (
+                  <p className="text-xs text-slate-500">Menghitung tarif...</p>
+                )}
+                {pricePreviewError && (
+                  <p className="text-sm text-red-700">{pricePreviewError}</p>
+                )}
+                {!pricePreviewLoading && !pricePreviewError && selectedRoomIds.length === 0 && (
+                  <p className="text-xs text-slate-500">Pilih kamar untuk melihat estimasi harga.</p>
+                )}
+                {pricePreview && (
+                  <>
+                    <div className="divide-y divide-slate-200">
+                      {pricePreview.rooms.map((item) => (
+                        <div key={item.roomId} className="py-2 text-sm">
+                          <div className="font-medium text-slate-800">
+                            Kamar {item.roomNumber} · {item.roomTypeName}
+                          </div>
+                          <div className="flex justify-between gap-3 text-xs text-slate-600">
+                            <span>Tarif {formatRupiah(item.ratePerNight)} × {item.nights} malam</span>
+                            <span>{formatRupiah(item.subtotal)}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <dl className="space-y-1 border-t border-slate-200 pt-2 text-sm">
+                      <div className="flex justify-between gap-3">
+                        <dt>Subtotal</dt>
+                        <dd>{formatRupiah(pricePreview.subtotal)}</dd>
+                      </div>
+                      <div className="flex justify-between gap-3 text-rose-700">
+                        <dt>Potongan harga</dt>
+                        <dd>-{formatRupiah(pricePreview.discount)}</dd>
+                      </div>
+                      <div className="flex justify-between gap-3 border-t border-slate-200 pt-2 font-bold text-indigo-700">
+                        <dt>TOTAL AKHIR</dt>
+                        <dd>{formatRupiah(pricePreview.total)}</dd>
+                      </div>
+                    </dl>
+                    {pricePreview.requiresFinancialKey && (
+                      <p className="text-sm font-medium text-amber-800">
+                        Potongan di atas 20% perlu Kunci Keuangan
+                      </p>
+                    )}
+                  </>
+                )}
               </div>
 
               <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200">
@@ -1644,7 +1622,13 @@ export default function ReservasiPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={
+                    submitting ||
+                    pricePreviewLoading ||
+                    Boolean(pricePreviewError) ||
+                    !pricePreview ||
+                    pricePreview.requiresFinancialKey
+                  }
                   className={`px-5 py-2 text-sm font-medium text-white rounded-lg shadow-xs transition cursor-pointer ${
                     isWalkIn
                       ? 'bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400'
