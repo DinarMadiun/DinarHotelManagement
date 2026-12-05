@@ -2,7 +2,9 @@
  * Enforces explicit target-host confirmation (CONFIRM_DB_HOST) for manual database scripts
  * so operator/dry-run CLI tools never run against an unintended host.
  */
-export function assertConfirmedDbHost(env: NodeJS.ProcessEnv = process.env): string {
+export function assertConfirmedDbHost(
+  env: Record<string, string | undefined> = process.env
+): string {
   const connUrl = env.DIRECT_URL?.trim() || env.DATABASE_URL?.trim() || ''
   if (!connUrl) {
     throw new Error('DIRECT_URL or DATABASE_URL must be set in the environment.')

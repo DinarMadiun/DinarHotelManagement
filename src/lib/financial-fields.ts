@@ -9,6 +9,11 @@ const SAFE_PROPERTY_FIELDS = [
   'lateCheckOutPct',
 ] as const
 
+const SAFE_RECEIPT_PROPERTY_FIELDS = [
+  ...SAFE_PROPERTY_FIELDS,
+  'namaPenandatangan',
+] as const
+
 const IDENTITY_FIELDS = new Set([
   'nomoridentitas',
   'identitynumber',
@@ -280,7 +285,7 @@ function projectReceiptFolio(value: unknown): RecordValue | null {
 
 export function projectVisitReceipt(value: unknown): RecordValue {
   const receipt = requireRecord(value, 'visit receipt')
-  const property = pick(receipt.property, SAFE_PROPERTY_FIELDS, 'receipt property')
+  const property = pick(receipt.property, SAFE_RECEIPT_PROPERTY_FIELDS, 'receipt property')
   const guest = pick(
     receipt.guest,
     ['id', 'nama', 'telepon', 'email', 'kewarganegaraan', 'kotaAsal', 'alamat'],

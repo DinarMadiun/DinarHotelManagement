@@ -1,10 +1,16 @@
 import type { Metadata } from "next";
+import { getPropertyDisplayName } from "@/lib/property-branding";
 import "./globals.css";
 
-export const metadata: Metadata = {
-  title: "Sistem Manajemen Hotel — Operasional & Laba Harian",
-  description: "PMS & Laporan Laba Harian Hotel Nusantara (Fase 1 MVP)",
-};
+export const dynamic = "force-dynamic";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const propertyName = await getPropertyDisplayName();
+  return {
+    title: `${propertyName} — Operasional & Laba Harian`,
+    description: `PMS & Laporan Laba Harian ${propertyName}`,
+  };
+}
 
 export default function RootLayout({
   children,

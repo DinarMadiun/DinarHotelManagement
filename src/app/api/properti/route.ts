@@ -9,6 +9,7 @@ import {
   isFinancialUnlocked,
 } from '@/lib/financial-unlock'
 import { projectPropertyResponse } from '@/lib/financial-fields'
+import { validatePropertySettingsPayload } from '@/lib/property-settings'
 
 const VALID_TAX_MODES = ['INCLUSIVE', 'EXCLUSIVE']
 
@@ -33,7 +34,7 @@ export async function GET(request: NextRequest) {
     ])
 
     const operationalProperty = property
-      ? { ...property, earlyCheckInFeePerHour: 0, lateCheckOutPct: 10 }
+      ? { ...property, earlyCheckInFeePerHour: 0 }
       : null
     const response = operationalProperty
       ? projectPropertyResponse(
@@ -147,38 +148,11 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ taxConfig: newTaxConfig, taxHistory })
     }
 
-    const allowedFields = [
-      'nama',
-      'alamat',
-      'kota',
-      'provinsi',
-      'zonaWaktu',
-      'jamCheckIn',
-      'jamCheckOut',
-      'cutOffHariBisnis',
-      'telepon',
-      'email',
-    ] as const
-
-    const propertyData: Record<string, string | null> = {}
-    for (const field of allowedFields) {
-      if (body[field] !== undefined) {
-        if (field === 'nama') {
-          if (typeof body.nama !== 'string' || !body.nama.trim()) {
-            return NextResponse.json(
-              { error: 'Nama properti wajib diisi.' },
-              { status: 400 }
-            )
-          }
-          propertyData.nama = body.nama.trim()
-        } else {
-          propertyData[field] =
-            typeof body[field] === 'string' && body[field].trim()
-              ? body[field].trim()
-              : null
-        }
-      }
+    const validation = validatePropertySettingsPayload(body)
+    if (!validation.ok) {
+      return NextResponse.json({ error: validation.error }, { status: 400 })
     }
+    const propertyData = validation.data
 
     if (Object.keys(propertyData).length === 0) {
       return NextResponse.json(
@@ -206,11 +180,19 @@ export async function PUT(request: NextRequest) {
           zonaWaktu: propertyData.zonaWaktu ?? 'Asia/Jakarta',
           jamCheckIn: propertyData.jamCheckIn ?? '14:00',
           jamCheckOut: propertyData.jamCheckOut ?? '12:00',
-          cutOffHariBisnis: propertyData.cutOffHariBisnis ?? '06:00',
+          cutOffHariBisnis: propertyData.cutOffHariBisnis ?? '00:00',
           telepon: propertyData.telepon ?? null,
           email: propertyData.email ?? null,
+          rekeningTransfer: propertyData.rekeningTransfer ?? null,
+          namaPenandatangan: propertyData.namaPenandatangan ?? null,
           earlyCheckInFeePerHour: 0,
-          lateCheckOutPct: 10,
+          lateCheckOutPct: propertyData.lateCheckOutPct ?? 10,
+          setoranRumusMode: propertyData.setoranRumusMode ?? 'TUNAI_MIN_TUNAI_EXPENSE',
+          kasAwalSetoran: propertyData.kasAwalSetoran ?? 0,
+          bukuTamuPrefix: propertyData.bukuTamuPrefix ?? '',
+          bukuTamuZeroPad: propertyData.bukuTamuZeroPad ?? 0,
+          bukuTamuResetPeriod: propertyData.bukuTamuResetPeriod ?? 'YEARLY',
+          bukuTamuStartingNumber: propertyData.bukuTamuStartingNumber ?? 1,
         },
       })
 
@@ -231,7 +213,6 @@ export async function PUT(request: NextRequest) {
       data: {
         ...propertyData,
         earlyCheckInFeePerHour: 0,
-        lateCheckOutPct: 10,
       },
     })
 
@@ -251,6 +232,15 @@ export async function PUT(request: NextRequest) {
         cutOffHariBisnis: existing.cutOffHariBisnis,
         telepon: existing.telepon,
         email: existing.email,
+        rekeningTransfer: existing.rekeningTransfer,
+        namaPenandatangan: existing.namaPenandatangan,
+        lateCheckOutPct: existing.lateCheckOutPct,
+        setoranRumusMode: existing.setoranRumusMode,
+        kasAwalSetoran: existing.kasAwalSetoran,
+        bukuTamuPrefix: existing.bukuTamuPrefix,
+        bukuTamuZeroPad: existing.bukuTamuZeroPad,
+        bukuTamuResetPeriod: existing.bukuTamuResetPeriod,
+        bukuTamuStartingNumber: existing.bukuTamuStartingNumber,
       },
       dataAfter: {
         nama: updated.nama,
@@ -263,8 +253,17 @@ export async function PUT(request: NextRequest) {
         cutOffHariBisnis: updated.cutOffHariBisnis,
         telepon: updated.telepon,
         email: updated.email,
+        rekeningTransfer: updated.rekeningTransfer,
+        namaPenandatangan: updated.namaPenandatangan,
+        lateCheckOutPct: updated.lateCheckOutPct,
+        setoranRumusMode: updated.setoranRumusMode,
+        kasAwalSetoran: updated.kasAwalSetoran,
+        bukuTamuPrefix: updated.bukuTamuPrefix,
+        bukuTamuZeroPad: updated.bukuTamuZeroPad,
+        bukuTamuResetPeriod: updated.bukuTamuResetPeriod,
+        bukuTamuStartingNumber: updated.bukuTamuStartingNumber,
       },
-      keterangan: `Memperbarui profil properti: ${updated.nama}`,
+      keterangan: `Memperbarui profil & pengaturan properti: ${updated.nama}`,
     })
 
     return NextResponse.json({ property: updated })

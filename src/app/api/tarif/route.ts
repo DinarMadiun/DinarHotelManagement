@@ -39,7 +39,7 @@ export async function GET(request: NextRequest) {
     const checkInParam = searchParams.get('checkIn')?.trim() || ''
     const checkOutParam = searchParams.get('checkOut')?.trim() || ''
 
-    const [ratePlans, roomTypes] = await Promise.all([
+    const [ratePlans, roomTypes, roomTypeTariffs] = await Promise.all([
       prisma.ratePlan.findMany({
         include: {
           roomType: true,
@@ -52,6 +52,18 @@ export async function GET(request: NextRequest) {
       }),
       prisma.roomType.findMany({
         orderBy: { nama: 'asc' },
+      }),
+      prisma.roomTypeTariff.findMany({
+        include: {
+          roomType: {
+            select: {
+              id: true,
+              nama: true,
+              kapasitas: true,
+            },
+          },
+        },
+        orderBy: [{ roomType: { nama: 'asc' } }, { berlakuSejak: 'desc' }],
       }),
     ])
 
@@ -164,6 +176,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({
         ratePlans,
         roomTypes,
+        roomTypeTariffs,
         pricePreview: {
           ratePlanId: selectedPlan.id,
           ratePlanNama: selectedPlan.nama,
@@ -183,7 +196,7 @@ export async function GET(request: NextRequest) {
       })
     }
 
-    return NextResponse.json({ ratePlans, roomTypes })
+    return NextResponse.json({ ratePlans, roomTypes, roomTypeTariffs })
   } catch (err) {
     return handleApiError(err, 'GET /api/tarif')
   }

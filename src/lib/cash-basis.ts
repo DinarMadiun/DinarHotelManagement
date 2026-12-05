@@ -8,6 +8,35 @@ export const SETORAN_RUMUS_MODES = [
 
 export type SetoranRumusMode = (typeof SETORAN_RUMUS_MODES)[number]
 
+export const ALLOWED_PAYMENT_METHODS = ['TUNAI', 'TRANSFER', 'REDDOORZ'] as const
+export type AllowedPaymentMethod = (typeof ALLOWED_PAYMENT_METHODS)[number]
+
+export const PAYMENT_METHOD_LABELS: Record<AllowedPaymentMethod, string> = {
+  TUNAI: 'Tunai',
+  TRANSFER: 'Transfer',
+  REDDOORZ: 'RedDoorz',
+}
+
+export const PAYMENT_METHOD_OPTIONS: ReadonlyArray<{
+  value: AllowedPaymentMethod
+  label: string
+}> = ALLOWED_PAYMENT_METHODS.map((value) => ({
+  value,
+  label: PAYMENT_METHOD_LABELS[value],
+}))
+
+export function isAllowedPaymentMethod(value: string): value is AllowedPaymentMethod {
+  return (ALLOWED_PAYMENT_METHODS as readonly string[]).includes(value)
+}
+
+export function formatPaymentMethodLabel(method: string): string {
+  const trimmed = method.trim()
+  if (isAllowedPaymentMethod(trimmed)) {
+    return PAYMENT_METHOD_LABELS[trimmed]
+  }
+  return trimmed.replace(/_/g, ' ')
+}
+
 export interface CashBasisPayment {
   metode: string
   nominal: number

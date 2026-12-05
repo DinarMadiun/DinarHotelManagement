@@ -23,6 +23,7 @@ import {
   FinancialKeyControl,
   FinancialKeyProvider,
 } from '@/components/FinancialKeyContext'
+import { DEFAULT_PROPERTY_NAME } from '@/lib/property-branding'
 
 interface NavItem {
   href: string
@@ -38,16 +39,18 @@ const NAV_ITEMS: NavItem[] = [
   { href: '/pengeluaran', label: 'Pengeluaran & Kas Kecil', icon: DollarSign },
   { href: '/tutup-hari', label: 'Tutup Hari (Night Audit)', icon: Moon },
   { href: '/kamar', label: 'Master Kamar', icon: BedDouble },
-  { href: '/tarif', label: 'Tarif & Rate Plan', icon: CreditCard },
+  { href: '/tarif', label: 'Daftar Tarif', icon: CreditCard },
   { href: '/properti', label: 'Setup Properti & Pajak', icon: Building2 },
   { href: '/users', label: 'Pengguna & Audit Log', icon: ShieldCheck },
 ]
 
 export default function DashboardShell({
   user,
+  propertyName = DEFAULT_PROPERTY_NAME,
   children,
 }: {
   user: AuthUser
+  propertyName?: string
   children: React.ReactNode
 }) {
   const pathname = usePathname()
@@ -65,9 +68,9 @@ export default function DashboardShell({
     <div className="min-h-screen flex flex-col md:flex-row bg-slate-50">
       {/* Mobile Header */}
       <header className="md:hidden flex items-center justify-between bg-slate-900 text-white px-4 py-3 sticky top-0 z-30">
-        <div className="flex items-center gap-2 font-semibold text-base">
-          <Building2 className="w-5 h-5 text-indigo-400" />
-          <span>Hotel Ops &amp; Laba</span>
+        <div className="flex items-center gap-2 font-semibold text-base min-w-0">
+          <Building2 className="w-5 h-5 text-indigo-400 shrink-0" />
+          <span className="truncate">{propertyName}</span>
         </div>
         <button
           type="button"
@@ -98,9 +101,9 @@ export default function DashboardShell({
             <div className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center">
               <Building2 className="w-5 h-5 text-white" />
             </div>
-            <div>
-              <p className="font-bold text-sm leading-tight">Sistem Hotel</p>
-              <p className="text-xs text-slate-400">Fase 1 MVP</p>
+            <div className="min-w-0">
+              <p className="font-bold text-sm leading-tight truncate">{propertyName}</p>
+              <p className="text-xs text-slate-400">Operasional Harian</p>
             </div>
           </div>
         </div>
