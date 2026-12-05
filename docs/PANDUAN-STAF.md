@@ -31,7 +31,8 @@ Panduan singkat untuk pekerjaan harian resepsionis dan pencatatan keuangan. Semu
 
 - Status Kunci Keuangan terlihat di sidebar aplikasi. Pilih **Buka Kunci**, masukkan kunci yang diberikan melalui prosedur pengelola, lalu tunggu status server terverifikasi.
 - Sesi terbuka berlaku **15 menit**. Setelah kedaluwarsa, bagian keuangan terkunci kembali otomatis. Logout juga mencabut sesi buka kunci.
-- Saat terbuka, staf yang berwenang dapat mengakses laporan kas, ekspor CSV, daftar pengeluaran, riwayat tutup hari, manajemen tarif/properti/pengguna, audit log, void folio, dan diskon > 20%. Jangan meninggalkan layar terbuka tanpa pengawasan atau menyimpan kunci di browser/catatan bersama.
+- Saat terbuka, staf yang berwenang dapat mengakses laporan kas, ekspor CSV, daftar pengeluaran, riwayat tutup hari, pengaturan properti/pengguna, audit log, void folio, dan diskon > 20%. Jangan meninggalkan layar terbuka tanpa pengawasan atau menyimpan kunci di browser/catatan bersama.
+- Untuk melihat daftar tarif kamar yang berlaku (`<= 2 tamu` dan `> 2 tamu`), buka menu **Daftar Tarif** (`/tarif`) yang bersifat baca-saja.
 - **Ganti Kunci** memerlukan kunci saat ini dan konfirmasi kunci baru (minimal **10 karakter** atau **3 kata**, maksimal 72 byte UTF-8). Hubungi pengelola sebelum mengganti kunci bersama.
 - Lockout gagal-buka bersifat **global**: 5 percobaan gagal berturut-turut mengunci semua staf selama 1 menit, lalu naik menjadi 5 menit → 15 menit → paling lama 60 menit. Bila perlu pemulihan darurat, hubungi pengelola.
 
@@ -41,7 +42,7 @@ Panduan singkat untuk pekerjaan harian resepsionis dan pencatatan keuangan. Semu
 
 Formulir pengeluaran baru tetap dapat digunakan sebagai **write-only**:
 
-1. Isi tanggal, ID kategori yang diberikan sesuai prosedur, nominal, metode pembayaran (`TUNAI`, `TRANSFER`, `KAS_KECIL`), dan keterangan pendukung.
+1. Isi tanggal, pilih kategori pengeluaran dari daftar, nominal, metode pembayaran (`TUNAI`, `TRANSFER`, `KAS_KECIL`), jenis beban, dan keterangan pendukung.
 2. Periksa kembali isian sebelum mengirim. Saat terkunci, daftar kategori, riwayat pengeluaran, saldo kas kecil, dan total tidak ditampilkan.
 3. Setelah berhasil, layar hanya menampilkan tanda terima berupa **ID dan status**. Simpan ID tersebut untuk pencocokan melalui prosedur internal; jangan mengirim ulang hanya karena rincian tidak muncul agar tidak terjadi pencatatan ganda.
 4. Untuk melihat daftar lengkap, saldo kas kecil, atau koreksi, buka **Kunci Keuangan** terlebih dahulu.
