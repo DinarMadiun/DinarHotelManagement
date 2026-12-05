@@ -22,6 +22,7 @@ interface GuestItem {
   alamat: string | null
   flagVip: boolean
   flagBlacklist: boolean
+  tamuLangganan: boolean
   catatan: string | null
   persetujuanPrivasi: boolean
   _count?: { reservations: number }
@@ -53,6 +54,7 @@ export default function TamuPage() {
   const [duplicateWarn, setDuplicateWarn] = useState<GuestItem | null>(null)
   const [detailGuest, setDetailGuest] = useState<GuestDetail | null>(null)
   const [err, setErr] = useState('')
+  const [subscriptionUpdating, setSubscriptionUpdating] = useState<string | null>(null)
 
   const [form, setForm] = useState({
     nama: '',
@@ -201,6 +203,29 @@ export default function TamuPage() {
     }
   }
 
+  async function updateSubscription(guest: GuestItem, tamuLangganan: boolean) {
+    setErr('')
+    setSubscriptionUpdating(guest.id)
+    try {
+      const res = await fetch(`/api/tamu/${guest.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tamuLangganan }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Gagal memperbarui status tamu langganan')
+      setGuests((current) =>
+        current.map((item) =>
+          item.id === guest.id ? { ...item, tamuLangganan: data.guest.tamuLangganan } : item
+        )
+      )
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'Gagal memperbarui status tamu langganan')
+    } finally {
+      setSubscriptionUpdating(null)
+    }
+  }
+
   const totalWna = guests.filter((g) => g.kewarganegaraan === 'WNA').length
   const totalVip = guests.filter((g) => g.flagVip).length
 
@@ -292,6 +317,7 @@ export default function TamuPage() {
                   <th className="py-3 px-4">Asal</th>
                   <th className="py-3 px-4">Alamat</th>
                   <th className="py-3 px-4">Menginap</th>
+                  <th className="py-3 px-4">Tamu langganan</th>
                   <th className="py-3 px-4">Aksi</th>
                 </tr>
               </thead>
@@ -321,6 +347,18 @@ export default function TamuPage() {
                       {formatGuestAddress(g.alamat)}
                     </td>
                     <td className="py-3 px-4 text-xs">{g._count?.reservations ?? 0} kali</td>
+                    <td className="py-3 px-4">
+                      <label className="inline-flex items-center gap-2 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={g.tamuLangganan}
+                          disabled={subscriptionUpdating === g.id}
+                          onChange={(event) => void updateSubscription(g, event.target.checked)}
+                          aria-label={`Tamu langganan: ${g.nama}`}
+                        />
+                        {g.tamuLangganan ? 'Ya' : 'Tidak'}
+                      </label>
+                    </td>
                     <td className="py-3 px-4">
                       <div className="flex items-center gap-3">
                         <button

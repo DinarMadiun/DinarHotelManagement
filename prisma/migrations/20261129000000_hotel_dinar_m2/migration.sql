@@ -145,7 +145,8 @@ CREATE UNIQUE INDEX "Kunjungan_bukuTamuPeriode_nomorBukuTamu_key"
 
 -- 4. Additive columns on Guest, Reservation, Folio, FolioCharge, Payment (A1, C2, D3, C2d, Item 7)
 ALTER TABLE "Guest"
-  ADD COLUMN "importBatchId" TEXT;
+  ADD COLUMN "importBatchId" TEXT,
+  ADD COLUMN "tamuLangganan" BOOLEAN NOT NULL DEFAULT false;
 
 ALTER TABLE "Guest"
   ADD CONSTRAINT "Guest_importBatchId_fkey"

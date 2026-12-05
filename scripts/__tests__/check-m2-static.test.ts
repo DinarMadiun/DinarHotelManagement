@@ -150,6 +150,21 @@ describe('analyzeM2Static', () => {
     expect(hasM2StaticFailures(report)).toBe(true)
   })
 
+  it('requires the approved guest subscription column across schema, migration, verify, and rollback', () => {
+    const schema = `${fixture.schema}
+model Guest {
+  id String @id
+  tamuLangganan Boolean @default(false)
+}
+`
+    const report = analyzeM2Static({ ...fixture, schema })
+
+    expect(report.schemaDrift.columns).toContain(
+      'Guest.tamuLangganan must be declared, migrated, verified, and rolled back'
+    )
+    expect(hasM2StaticFailures(report)).toBe(true)
+  })
+
   it('fails when an added column is not dropped by the rollback', () => {
     const report = analyzeM2Static({
       ...fixture,

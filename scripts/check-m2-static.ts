@@ -499,6 +499,15 @@ export function analyzeM2Static(input: M2Inputs): M2StaticReport {
   const expectedCheckCount = Number(verifySql.match(/\\set\s+expected_m2_check_count\s+(\d+)/i)?.[1] ?? NaN)
   const verifyAddedColumnSet = new Set(verifyAddedColumns)
   const migrationAddedColumnSet = new Set(addedColumns.map(({ key }) => key))
+  const guestSubscriptionColumn = 'Guest.tamuLangganan'
+  const guestSubscriptionDrift =
+    prisma.models.has('Guest') &&
+    (!prisma.models.get('Guest')?.has('tamuLangganan') ||
+      !migrationAddedColumnSet.has(guestSubscriptionColumn) ||
+      !rollbackDrops.columns.has(guestSubscriptionColumn) ||
+      !verifyAddedColumnSet.has(guestSubscriptionColumn))
+      ? [`${guestSubscriptionColumn} must be declared, migrated, verified, and rolled back`]
+      : []
   const verifyAddedColumnsMissingFromMigration = sorted([...verifyAddedColumnSet].filter((column) => !migrationAddedColumnSet.has(column)))
   const migrationAddedColumnsMissingFromVerify = sorted([...migrationAddedColumnSet].filter((column) => !verifyAddedColumnSet.has(column)))
   const verifyIndexSet = new Set(verifyIndexes)
@@ -558,7 +567,7 @@ export function analyzeM2Static(input: M2Inputs): M2StaticReport {
         verifyCheckSetMissingFromMigration.length === 0,
     },
     schemaDrift: {
-      columns: sorted(missingColumns),
+      columns: sorted([...missingColumns, ...guestSubscriptionDrift]),
       indexes: sorted(missingIndexes),
       constraints: sorted(missingConstraints),
       foreignKeys: sorted(foreignKeyDrift),

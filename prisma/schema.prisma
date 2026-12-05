@@ -262,6 +262,7 @@ model Guest {
   jenisIdentitas     String?      // KTP, PASPOR, SIM
   nomorIdentitas     String?      // Terenkripsi AES-256-GCM
   kewarganegaraan    String       @default("WNI")
+  tamuLangganan      Boolean      @default(false)
   kotaAsal           String?
   alamat             String?
   flagVip            Boolean      @default(false)

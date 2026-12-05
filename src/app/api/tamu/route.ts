@@ -33,6 +33,7 @@ function sanitizeGuestForAudit(guest: {
   alamat: string | null
   flagVip: boolean
   flagBlacklist: boolean
+  tamuLangganan: boolean
   catatan: string | null
   persetujuanPrivasi: boolean
 }) {
@@ -49,6 +50,7 @@ function sanitizeGuestForAudit(guest: {
     alamat: guest.alamat,
     flagVip: guest.flagVip,
     flagBlacklist: guest.flagBlacklist,
+    tamuLangganan: guest.tamuLangganan,
     catatan: guest.catatan,
     persetujuanPrivasi: guest.persetujuanPrivasi,
   }
@@ -130,6 +132,7 @@ export async function POST(request: NextRequest) {
       alamat,
       flagVip,
       flagBlacklist,
+      tamuLangganan,
       catatan,
       persetujuanPrivasi,
       forceCreate,
@@ -187,6 +190,7 @@ export async function POST(request: NextRequest) {
         alamat: addressCheck.value,
         flagVip: Boolean(flagVip),
         flagBlacklist: Boolean(flagBlacklist),
+        tamuLangganan: Boolean(tamuLangganan),
         catatan: toOptionalTrimmedString(catatan),
         persetujuanPrivasi: Boolean(persetujuanPrivasi),
       },

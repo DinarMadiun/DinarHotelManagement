@@ -19,7 +19,6 @@ import {
   RefreshCw,
   Search,
   Sparkles,
-  UserPlus,
   X,
   XCircle,
   Zap,
@@ -61,8 +60,18 @@ interface Guest {
   telepon: string | null
   email: string | null
   alamat: string | null
+  kewarganegaraan: string
+  jenisIdentitas: string | null
+  nomorIdentitas: string | null
   flagVip: boolean
   flagBlacklist: boolean
+}
+
+interface GuestSearchResult {
+  id: string
+  nama: string
+  telepon: string | null
+  lastStay: string | null
 }
 
 interface FolioSummary {
@@ -206,7 +215,6 @@ export default function ReservasiPage() {
 
   const [reservations, setReservations] = useState<Reservation[]>([])
   const [rooms, setRooms] = useState<Room[]>([])
-  const [guests, setGuests] = useState<Guest[]>([])
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -223,9 +231,26 @@ export default function ReservasiPage() {
   const [submitting, setSubmitting] = useState(false)
   const [formError, setFormError] = useState('')
 
-  const [guestId, setGuestId] = useState('')
-  const [guestSearch, setGuestSearch] = useState('')
+  const [oldGuestSearch, setOldGuestSearch] = useState('')
+  const [oldGuestSearchState, setOldGuestSearchState] = useState<{
+    query: string
+    guests: GuestSearchResult[]
+    error?: string
+  } | null>(null)
+  const [selectedGuest, setSelectedGuest] = useState<Guest | null>(null)
+  const [guestName, setGuestName] = useState('')
+  const [guestPhone, setGuestPhone] = useState('')
   const [guestAlamat, setGuestAlamat] = useState('')
+  const [guestNationality, setGuestNationality] = useState('Indonesia')
+  const [guestIdentityType, setGuestIdentityType] = useState('KTP')
+  const [guestIdentityNumber, setGuestIdentityNumber] = useState('')
+  const [saveGuestForNextTime, setSaveGuestForNextTime] = useState(false)
+  const [duplicateState, setDuplicateState] = useState<{
+    key: string
+    guest: GuestSearchResult | null
+    error?: string
+  } | null>(null)
+  const [guestDetailLoading, setGuestDetailLoading] = useState(false)
   const [tanggalCheckIn, setTanggalCheckIn] = useState(todayStr)
   const [tanggalCheckOut, setTanggalCheckOut] = useState(tomorrowStr)
   const [roomId, setRoomId] = useState('')
@@ -274,10 +299,9 @@ export default function ReservasiPage() {
       setError('')
     }
     try {
-      const [resReservasi, resKamar, resTamu] = await Promise.all([
+      const [resReservasi, resKamar] = await Promise.all([
         fetch('/api/reservasi'),
         fetch('/api/kamar'),
-        fetch('/api/tamu'),
       ])
 
       if (!resReservasi.ok) {
@@ -285,21 +309,80 @@ export default function ReservasiPage() {
         throw new Error(d.error || 'Gagal memuat data reservasi')
       }
 
-      const [dataRes, dataKamar, dataTamu] = await Promise.all([
+      const [dataRes, dataKamar] = await Promise.all([
         resReservasi.json(),
         resKamar.ok ? resKamar.json() : Promise.resolve({ rooms: [] }),
-        resTamu.ok ? resTamu.json() : Promise.resolve({ guests: [] }),
       ])
 
       setReservations(dataRes.reservations || [])
       setRooms(dataKamar.rooms || [])
-      setGuests(dataTamu.guests || [])
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Terjadi kesalahan saat memuat data')
     } finally {
       setLoading(false)
     }
   }, [])
+
+  useEffect(() => {
+    const query = oldGuestSearch.trim()
+    if (query.length < 3) return
+
+    let cancelled = false
+    const timer = setTimeout(() => {
+      void fetch(`/api/tamu/search?q=${encodeURIComponent(query)}`)
+        .then(async (response) => {
+          const data = await response.json()
+          if (!response.ok) throw new Error(data.error || 'Gagal mencari tamu lama')
+          if (!cancelled) setOldGuestSearchState({ query, guests: data.guests || [] })
+        })
+        .catch((error: unknown) => {
+          if (!cancelled) {
+            setOldGuestSearchState({
+              query,
+              guests: [],
+              error: error instanceof Error ? error.message : 'Gagal mencari tamu lama',
+            })
+          }
+        })
+    }, 250)
+
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [oldGuestSearch])
+
+  const duplicateSearchKey = `${guestName.trim().toLowerCase()}\u0000${guestPhone.trim()}`
+  useEffect(() => {
+    const nama = guestName.trim()
+    const telepon = guestPhone.trim()
+    if (selectedGuest || !nama || !telepon) return
+    const query = nama.length >= 3 ? nama : telepon
+    if (query.length < 3) return
+
+    let cancelled = false
+    const params = new URLSearchParams({ q: query, nama, telepon })
+    void fetch(`/api/tamu/search?${params.toString()}`)
+      .then(async (response) => {
+        const data = await response.json()
+        if (!response.ok) throw new Error(data.error || 'Gagal memeriksa tamu serupa')
+        if (!cancelled) {
+          setDuplicateState({ key: duplicateSearchKey, guest: data.duplicate ?? null })
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setDuplicateState({
+            key: duplicateSearchKey,
+            guest: null,
+            error: error instanceof Error ? error.message : 'Gagal memeriksa tamu serupa',
+          })
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [duplicateSearchKey, guestName, guestPhone, selectedGuest])
 
   useEffect(() => {
     async function loadInitialData() {
@@ -346,9 +429,17 @@ export default function ReservasiPage() {
     const co = addDays(ci, 1)
     setIsWalkIn(walkInMode)
     setFormError('')
-    setGuestId('')
-    setGuestSearch('')
+    setOldGuestSearch('')
+    setOldGuestSearchState(null)
+    setSelectedGuest(null)
+    setGuestName('')
+    setGuestPhone('')
     setGuestAlamat('')
+    setGuestNationality('Indonesia')
+    setGuestIdentityType('KTP')
+    setGuestIdentityNumber('')
+    setSaveGuestForNextTime(false)
+    setDuplicateState(null)
     setTanggalCheckIn(ci)
     setTanggalCheckOut(co)
     setCheckingAvailability(true)
@@ -364,21 +455,17 @@ export default function ReservasiPage() {
     setShowCreateModal(true)
   }
 
-  const filteredGuests = useMemo(() => {
-    const q = guestSearch.trim().toLowerCase()
-    if (!q) return guests
-    return guests.filter(
-      (g) =>
-        g.nama.toLowerCase().includes(q) ||
-        (g.telepon && g.telepon.toLowerCase().includes(q)) ||
-        (g.email && g.email.toLowerCase().includes(q))
-    )
-  }, [guests, guestSearch])
-
-  const selectedGuest = useMemo(
-    () => guests.find((g) => g.id === guestId),
-    [guests, guestId]
-  )
+  const guestSearchQuery = oldGuestSearch.trim()
+  const oldGuestSearchResults =
+    oldGuestSearchState?.query === guestSearchQuery ? oldGuestSearchState.guests : []
+  const oldGuestSearchError =
+    oldGuestSearchState?.query === guestSearchQuery ? oldGuestSearchState.error ?? '' : ''
+  const oldGuestSearchLoading =
+    guestSearchQuery.length >= 3 && oldGuestSearchState?.query !== guestSearchQuery
+  const duplicateHint =
+    duplicateState?.key === duplicateSearchKey ? duplicateState.guest : null
+  const duplicateHintError =
+    duplicateState?.key === duplicateSearchKey ? duplicateState.error ?? '' : ''
 
   const selectedRoomIds = useMemo(
     () => Array.from(new Set([roomId, ...additionalRoomIds].filter(Boolean))),
@@ -459,15 +546,51 @@ export default function ReservasiPage() {
     }
   }, [pricePreviewQuery])
 
+  async function selectExistingGuest(result: GuestSearchResult) {
+    setGuestDetailLoading(true)
+    setFormError('')
+    try {
+      const response = await fetch(`/api/tamu/${result.id}`)
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Gagal memuat data tamu lama')
+
+      const guest = data.guest as Guest
+      setSelectedGuest(guest)
+      setGuestName(guest.nama)
+      setGuestPhone(guest.telepon ?? '')
+      setGuestAlamat(guest.alamat ?? '')
+      setGuestNationality(guest.kewarganegaraan || 'Indonesia')
+      setGuestIdentityType(guest.jenisIdentitas || 'KTP')
+      setGuestIdentityNumber(guest.nomorIdentitas ?? '')
+      setSaveGuestForNextTime(false)
+      setDuplicateState(null)
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : 'Gagal memuat data tamu lama')
+    } finally {
+      setGuestDetailLoading(false)
+    }
+  }
+
+  function clearExistingGuest() {
+    setSelectedGuest(null)
+    setGuestName('')
+    setGuestPhone('')
+    setGuestAlamat('')
+    setGuestNationality('Indonesia')
+    setGuestIdentityType('KTP')
+    setGuestIdentityNumber('')
+    setSaveGuestForNextTime(false)
+  }
+
   async function handleCreateSubmit(e: React.FormEvent) {
     e.preventDefault()
     setFormError('')
 
-    if (!guestId) {
-      setFormError('Silakan pilih tamu terlebih dahulu.')
+    if (!selectedGuest && !guestName.trim()) {
+      setFormError('Nama tamu wajib diisi.')
       return
     }
-    const addressCheck = validateGuestAddress(guestAlamat, { required: isWalkIn })
+    const addressCheck = validateGuestAddress(guestAlamat, { required: true })
     if (!addressCheck.valid) {
       setFormError(addressCheck.error)
       return
@@ -502,8 +625,22 @@ export default function ReservasiPage() {
     try {
       const payload = {
         walkIn: isWalkIn,
-        guestId,
-        guestAlamat: addressCheck.value ?? undefined,
+        ...(selectedGuest
+          ? {
+              guestId: selectedGuest.id,
+              guestAlamat: addressCheck.value,
+            }
+          : {
+              guestData: {
+                nama: guestName.trim(),
+                alamat: addressCheck.value,
+                telepon: guestPhone.trim() || undefined,
+                kewarganegaraan: guestNationality.trim() || 'Indonesia',
+                jenisIdentitas: guestIdentityType || undefined,
+                nomorIdentitas: guestIdentityNumber.trim() || undefined,
+                tamuLangganan: saveGuestForNextTime,
+              },
+            }),
         roomId: roomId || undefined,
         roomIds: selectedRoomIds,
         tanggalCheckIn,
@@ -1278,80 +1415,212 @@ export default function ReservasiPage() {
                 </div>
               )}
 
-              {/* Tamu Selection */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-sm font-semibold text-slate-800">
-                    Data Tamu <span className="text-red-500">*</span>
+              <section className="space-y-3 rounded-xl border border-slate-200 p-4">
+                <h3 className="text-sm font-semibold text-slate-800">Data Tamu</h3>
+                <div>
+                  <label htmlFor="old-guest-search" className="mb-1 block text-xs font-semibold text-slate-700">
+                    Tamu lama (nama / telepon)
                   </label>
-                  <Link
-                    href="/tamu"
-                    className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800"
-                  >
-                    <UserPlus className="w-3.5 h-3.5" />
-                    <span>Kelola / Tambah Tamu Baru</span>
-                  </Link>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input
-                    type="text"
-                    value={guestSearch}
-                    onChange={(e) => setGuestSearch(e.target.value)}
-                    placeholder="Filter nama / telepon tamu..."
-                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    id="old-guest-search"
+                    type="search"
+                    value={oldGuestSearch}
+                    maxLength={100}
+                    autoComplete="off"
+                    onChange={(event) => setOldGuestSearch(event.target.value)}
+                    placeholder="Masukkan minimal 3 karakter"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
-                  <select
-                    required
-                    value={guestId}
-                    onChange={(e) => {
-                      const nextId = e.target.value
-                      setGuestId(nextId)
-                      const found = guests.find((g) => g.id === nextId)
-                      setGuestAlamat(found?.alamat ?? '')
-                    }}
-                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-                  >
-                    <option value="">-- Pilih Tamu ({filteredGuests.length}) --</option>
-                    {filteredGuests.map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.nama} {g.telepon ? `(${g.telepon})` : ''}{' '}
-                        {g.flagVip ? '[VIP]' : ''}
-                      </option>
-                    ))}
-                  </select>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Pencarian hanya menampilkan tamu langganan; nomor telepon disamarkan.
+                  </p>
+                  {oldGuestSearchLoading && (
+                    <p className="mt-2 text-xs text-slate-500" aria-live="polite">Mencari tamu lama...</p>
+                  )}
+                  {oldGuestSearchError && (
+                    <p className="mt-2 text-xs text-red-700" role="status">{oldGuestSearchError}</p>
+                  )}
+                  {oldGuestSearchResults.length > 0 && (
+                    <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-2">
+                      {oldGuestSearchResults.map((result) => (
+                        <li key={result.id}>
+                          <button
+                            type="button"
+                            disabled={guestDetailLoading}
+                            onClick={() => void selectExistingGuest(result)}
+                            className="flex w-full items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left text-xs hover:bg-indigo-50 disabled:opacity-50"
+                          >
+                            <span className="font-medium text-slate-800">{result.nama}</span>
+                            <span className="text-slate-600">{result.telepon ?? 'Telepon tidak tersedia'}</span>
+                            <span className="text-slate-500">
+                              {result.lastStay ? formatTanggalPendek(result.lastStay) : 'Belum ada riwayat'}
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {guestSearchQuery.length >= 3 &&
+                    !oldGuestSearchLoading &&
+                    !oldGuestSearchError &&
+                    oldGuestSearchResults.length === 0 && (
+                      <p className="mt-2 text-xs text-slate-500">Tidak ada tamu langganan yang cocok.</p>
+                    )}
                 </div>
 
-                {guestId && (
+                {selectedGuest && (
+                  <div className="flex items-center justify-between rounded-lg bg-indigo-50 px-3 py-2 text-xs text-indigo-900">
+                    <span>Tamu lama dipilih: <strong>{selectedGuest.nama}</strong></span>
+                    <button
+                      type="button"
+                      onClick={clearExistingGuest}
+                      className="font-medium underline"
+                    >
+                      Input tamu baru
+                    </button>
+                  </div>
+                )}
+
+                {!selectedGuest && duplicateHint && (
+                  <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                    <span>Tamu serupa ditemukan: <strong>{duplicateHint.nama}</strong> · {duplicateHint.telepon}</span>
+                    <button
+                      type="button"
+                      onClick={() => void selectExistingGuest(duplicateHint)}
+                      className="shrink-0 font-semibold underline"
+                    >
+                      Gunakan tamu ini
+                    </button>
+                  </div>
+                )}
+                {!selectedGuest && duplicateHintError && (
+                  <p className="text-xs text-amber-800" role="status">{duplicateHintError}</p>
+                )}
+
+                <div>
+                  <label htmlFor="guest-name" className="mb-1 block text-xs font-semibold text-slate-700">
+                    Nama tamu <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    id="guest-name"
+                    type="text"
+                    required
+                    value={guestName}
+                    readOnly={Boolean(selectedGuest)}
+                    onChange={(event) => setGuestName(event.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 read-only:bg-slate-50"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="block text-xs font-semibold text-slate-700">
-                        Alamat Tamu {isWalkIn && <span className="text-red-500">*</span>}
+                    <div className="mb-1 flex items-center justify-between">
+                      <label htmlFor="guest-address" className="text-xs font-semibold text-slate-700">
+                        Alamat <span className="text-red-500">*</span>
                       </label>
                       <span className="text-[11px] text-slate-400">
                         {guestAlamat.length}/{MAX_GUEST_ADDRESS_LENGTH}
                       </span>
                     </div>
                     <input
+                      id="guest-address"
                       type="text"
-                      required={isWalkIn}
+                      required
                       maxLength={MAX_GUEST_ADDRESS_LENGTH}
                       value={guestAlamat}
-                      onChange={(e) =>
-                        setGuestAlamat(e.target.value.replace(/[\r\n]+/g, ' '))
-                      }
-                      placeholder="Alamat lengkap tamu (satu baris, maks. 200 karakter)"
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      onChange={(event) => setGuestAlamat(event.target.value.replace(/[\r\n]+/g, ' '))}
+                      placeholder="Alamat satu baris"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     />
+                  </div>
+                  <div>
+                    <label htmlFor="guest-phone" className="mb-1 block text-xs font-semibold text-slate-700">
+                      Telepon
+                    </label>
+                    <input
+                      id="guest-phone"
+                      type="tel"
+                      value={guestPhone}
+                      readOnly={Boolean(selectedGuest)}
+                      onChange={(event) => setGuestPhone(event.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 read-only:bg-slate-50"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="guest-nationality" className="mb-1 block text-xs font-semibold text-slate-700">
+                      Kewarganegaraan
+                    </label>
+                    <input
+                      id="guest-nationality"
+                      type="text"
+                      required
+                      value={guestNationality}
+                      readOnly={Boolean(selectedGuest)}
+                      onChange={(event) => setGuestNationality(event.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 read-only:bg-slate-50"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label htmlFor="guest-identity-type" className="mb-1 block text-xs font-semibold text-slate-700">
+                        Jenis identitas
+                      </label>
+                      <select
+                        id="guest-identity-type"
+                        value={guestIdentityType}
+                        disabled={Boolean(selectedGuest)}
+                        onChange={(event) => setGuestIdentityType(event.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm disabled:bg-slate-50"
+                      >
+                        <option value="KTP">KTP</option>
+                        <option value="PASPOR">Paspor</option>
+                        <option value="SIM">SIM</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="guest-identity-number" className="mb-1 block text-xs font-semibold text-slate-700">
+                        Nomor identitas
+                      </label>
+                      <input
+                        id="guest-identity-number"
+                        type="password"
+                        autoComplete="off"
+                        value={guestIdentityNumber}
+                        readOnly={Boolean(selectedGuest)}
+                        onChange={(event) => setGuestIdentityNumber(event.target.value)}
+                        placeholder={selectedGuest ? 'Sudah tercatat (tersamarkan)' : ''}
+                        className="w-full rounded-lg border border-slate-300 px-2 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 read-only:bg-slate-50"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {!selectedGuest && (
+                  <div className="rounded-lg bg-slate-50 p-3">
+                    <label className="flex items-start gap-2 text-sm font-medium text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={saveGuestForNextTime}
+                        onChange={(event) => setSaveGuestForNextTime(event.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>Simpan data tamu untuk check-in berikutnya (tamu langganan)</span>
+                    </label>
+                    <p className="ml-6 mt-1 text-xs text-slate-600">
+                      Tanyakan persetujuan tamu. Jika tidak dicentang, data tetap tercatat di buku tamu kunjungan ini, tetapi tidak muncul di pencarian tamu lama.
+                    </p>
                   </div>
                 )}
 
                 {selectedGuest?.flagBlacklist && (
-                  <div className="p-2.5 text-xs text-red-800 bg-red-50 border border-red-200 rounded-lg">
+                  <div className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-800">
                     Peringatan: Tamu ini memiliki status <strong>BLACKLIST</strong>.
                   </div>
                 )}
-              </div>
+              </section>
 
               {/* Tanggal Check-In & Check-Out */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

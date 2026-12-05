@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
-import { createAuditLog } from '@/lib/audit'
+import { createAuditLogInTransaction } from '@/lib/audit'
 import { requireSameOrigin } from '@/lib/csrf'
 import { projectGuestResponse } from '@/lib/financial-fields'
 import {
@@ -34,6 +34,7 @@ function sanitizeGuestForAudit(guest: {
   alamat: string | null
   flagVip: boolean
   flagBlacklist: boolean
+  tamuLangganan: boolean
   catatan: string | null
   persetujuanPrivasi: boolean
 }) {
@@ -50,6 +51,7 @@ function sanitizeGuestForAudit(guest: {
     alamat: guest.alamat,
     flagVip: guest.flagVip,
     flagBlacklist: guest.flagBlacklist,
+    tamuLangganan: guest.tamuLangganan,
     catatan: guest.catatan,
     persetujuanPrivasi: guest.persetujuanPrivasi,
   }
@@ -129,6 +131,7 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
       alamat,
       flagVip,
       flagBlacklist,
+      tamuLangganan,
       catatan,
       persetujuanPrivasi,
     } = body
@@ -144,6 +147,7 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
       alamat?: string | null
       flagVip?: boolean
       flagBlacklist?: boolean
+      tamuLangganan?: boolean
       catatan?: string | null
       persetujuanPrivasi?: boolean
     } = {}
@@ -171,6 +175,7 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
     }
     if (flagVip !== undefined) updateData.flagVip = Boolean(flagVip)
     if (flagBlacklist !== undefined) updateData.flagBlacklist = Boolean(flagBlacklist)
+    if (tamuLangganan !== undefined) updateData.tamuLangganan = Boolean(tamuLangganan)
     if (catatan !== undefined) updateData.catatan = toOptionalTrimmedString(catatan)
     if (persetujuanPrivasi !== undefined) updateData.persetujuanPrivasi = Boolean(persetujuanPrivasi)
 
@@ -187,31 +192,35 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
       }
     }
 
-    const guest = await prisma.guest.update({
-      where: { id },
-      data: updateData,
-      include: {
-        reservations: {
-          include: {
-            room: true,
-            ratePlan: true,
+    const guest = await prisma.$transaction(async (tx) => {
+      const updatedGuest = await tx.guest.update({
+        where: { id },
+        data: updateData,
+        include: {
+          reservations: {
+            include: {
+              room: true,
+              ratePlan: true,
+            },
+            orderBy: { tanggalCheckIn: 'desc' },
           },
-          orderBy: { tanggalCheckIn: 'desc' },
+          _count: {
+            select: { reservations: true },
+          },
         },
-        _count: {
-          select: { reservations: true },
-        },
-      },
-    })
+      })
 
-    await createAuditLog({
-      userId: user.id,
-      aksi: 'UPDATE',
-      entitas: 'Guest',
-      entitasId: id,
-      dataBefore: sanitizeGuestForAudit(existing),
-      dataAfter: sanitizeGuestForAudit(guest),
-      keterangan: `Memperbarui data tamu: ${guest.nama}`,
+      await createAuditLogInTransaction(tx, {
+        userId: user.id,
+        aksi: 'UPDATE',
+        entitas: 'Guest',
+        entitasId: id,
+        dataBefore: sanitizeGuestForAudit(existing),
+        dataAfter: sanitizeGuestForAudit(updatedGuest),
+        keterangan: `Memperbarui data tamu: ${updatedGuest.nama}`,
+      })
+
+      return updatedGuest
     })
 
     return NextResponse.json(

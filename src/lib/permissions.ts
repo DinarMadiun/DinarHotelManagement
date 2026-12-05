@@ -126,6 +126,9 @@ export const API_ROUTE_ACCESS_MATRIX = {
     GET: { permission: 'tamu.read', financialKey: 'optional', csrf: false },
     POST: { permission: 'tamu.write', financialKey: 'optional', csrf: true },
   },
+  '/api/tamu/search': {
+    GET: { permission: 'reservasi.write', financialKey: 'none', csrf: false },
+  },
   '/api/tamu/[id]': {
     GET: { permission: 'tamu.read', financialKey: 'optional', csrf: false },
     PUT: { permission: 'tamu.write', financialKey: 'optional', csrf: true },

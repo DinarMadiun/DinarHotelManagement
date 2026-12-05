@@ -6,7 +6,7 @@
 -- Expected M2 objects from migration.sql. Keep these aligned with the static checker.
 \set expected_m2_index_count 17
 \set expected_m2_check_count 24
-\set expected_m2_add_column_count 33
+\set expected_m2_add_column_count 34
 --
 -- Host guard:
 --   Refuses to execute unless -v confirm_db_host=<hostname> is passed AND matches psql's :HOST!
@@ -45,6 +45,7 @@ WITH expected_columns(table_name, column_name) AS (
     ('Folio', 'importBatchId'),
     ('FolioCharge', 'importBatchId'),
     ('Guest', 'importBatchId'),
+    ('Guest', 'tamuLangganan'),
     ('Payment', 'paymentGroupId'),
     ('Payment', 'importBatchId'),
     ('Property', 'rekeningTransfer'),

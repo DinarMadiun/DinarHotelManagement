@@ -77,6 +77,7 @@ ALTER TABLE "Reservation"
 DROP INDEX IF EXISTS "Guest_importBatchId_idx";
 ALTER TABLE "Guest"
   DROP CONSTRAINT IF EXISTS "Guest_importBatchId_fkey",
+  DROP COLUMN IF EXISTS "tamuLangganan",
   DROP COLUMN IF EXISTS "importBatchId";
 
 -- 7. Drop Kunjungan (WARNING: drops all filled nomorBukuTamu values)

@@ -1,4 +1,5 @@
 import { prisma } from './prisma'
+import type { Prisma } from '@prisma/client'
 
 export type AuditAction =
   | 'CREATE'
@@ -16,7 +17,7 @@ export type AuditAction =
   | 'EXPIRE'
   | 'WAIVE'
 
-export async function createAuditLog(params: {
+type AuditLogParams = {
   userId: string
   aksi: AuditAction
   entitas: string
@@ -24,16 +25,31 @@ export async function createAuditLog(params: {
   dataBefore?: Record<string, unknown>
   dataAfter?: Record<string, unknown>
   keterangan?: string
-}) {
+}
+
+function toAuditLogData(params: AuditLogParams) {
+  return {
+    userId: params.userId,
+    aksi: params.aksi,
+    entitas: params.entitas,
+    entitasId: params.entitasId,
+    dataBefore: params.dataBefore ? JSON.stringify(params.dataBefore) : null,
+    dataAfter: params.dataAfter ? JSON.stringify(params.dataAfter) : null,
+    keterangan: params.keterangan,
+  }
+}
+
+export async function createAuditLog(params: AuditLogParams) {
   return prisma.auditLog.create({
-    data: {
-      userId: params.userId,
-      aksi: params.aksi,
-      entitas: params.entitas,
-      entitasId: params.entitasId,
-      dataBefore: params.dataBefore ? JSON.stringify(params.dataBefore) : null,
-      dataAfter: params.dataAfter ? JSON.stringify(params.dataAfter) : null,
-      keterangan: params.keterangan,
-    },
+    data: toAuditLogData(params),
+  })
+}
+
+export async function createAuditLogInTransaction(
+  tx: Prisma.TransactionClient,
+  params: AuditLogParams
+) {
+  return tx.auditLog.create({
+    data: toAuditLogData(params),
   })
 }

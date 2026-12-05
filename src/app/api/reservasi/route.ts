@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
-import { createAuditLog } from '@/lib/audit'
+import { createAuditLogInTransaction } from '@/lib/audit'
 import { requireSameOrigin } from '@/lib/csrf'
+import { encryptText } from '@/lib/crypto'
 import {
   projectReservationResponse,
   projectRoomResponse,
@@ -167,6 +168,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json()
     const {
       guestId,
+      guestData,
       roomId,
       roomIds,
       tanggalCheckIn,
@@ -193,11 +195,67 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Override tarif per malam tidak diperbolehkan' }, { status: 400 })
     }
 
-    if (!guestId || !tanggalCheckIn || !tanggalCheckOut) {
+    const selectedGuestId = typeof guestId === 'string' ? guestId.trim() : ''
+    const inlineGuest =
+      typeof guestData === 'object' && guestData !== null && !Array.isArray(guestData)
+        ? (guestData as Record<string, unknown>)
+        : null
+    if (Boolean(selectedGuestId) === Boolean(inlineGuest)) {
       return NextResponse.json(
-        { error: 'guestId, tanggalCheckIn, dan tanggalCheckOut wajib diisi' },
+        { error: 'Pilih tamu lama atau isi data tamu baru.' },
         { status: 400 }
       )
+    }
+
+    if (!tanggalCheckIn || !tanggalCheckOut) {
+      return NextResponse.json(
+        { error: 'Tanggal check-in dan check-out wajib diisi' },
+        { status: 400 }
+      )
+    }
+
+    let newGuestInput: {
+      nama: string
+      alamat: string
+      telepon: string | null
+      kewarganegaraan: string
+      jenisIdentitas: string | null
+      encryptedIdentitas: string | null
+      tamuLangganan: boolean
+    } | null = null
+    if (inlineGuest) {
+      const nama = typeof inlineGuest.nama === 'string' ? inlineGuest.nama.trim() : ''
+      if (!nama) {
+        return NextResponse.json({ error: 'Nama tamu wajib diisi' }, { status: 400 })
+      }
+      if (
+        (inlineGuest.telepon !== undefined && inlineGuest.telepon !== null && typeof inlineGuest.telepon !== 'string') ||
+        (inlineGuest.kewarganegaraan !== undefined && typeof inlineGuest.kewarganegaraan !== 'string') ||
+        (inlineGuest.jenisIdentitas !== undefined && inlineGuest.jenisIdentitas !== null && typeof inlineGuest.jenisIdentitas !== 'string') ||
+        (inlineGuest.nomorIdentitas !== undefined && inlineGuest.nomorIdentitas !== null && typeof inlineGuest.nomorIdentitas !== 'string')
+      ) {
+        return NextResponse.json({ error: 'Data tamu tidak valid' }, { status: 400 })
+      }
+      const addressCheck = validateGuestAddress(inlineGuest.alamat, { required: true })
+      if (!addressCheck.valid) {
+        return NextResponse.json({ error: addressCheck.error }, { status: 400 })
+      }
+
+      const identityNumber =
+        typeof inlineGuest.nomorIdentitas === 'string' ? inlineGuest.nomorIdentitas.trim() : ''
+      newGuestInput = {
+        nama,
+        alamat: addressCheck.value ?? '',
+        telepon: typeof inlineGuest.telepon === 'string' ? inlineGuest.telepon.trim() || null : null,
+        kewarganegaraan:
+          typeof inlineGuest.kewarganegaraan === 'string' && inlineGuest.kewarganegaraan.trim()
+            ? inlineGuest.kewarganegaraan.trim()
+            : 'Indonesia',
+        jenisIdentitas:
+          typeof inlineGuest.jenisIdentitas === 'string' ? inlineGuest.jenisIdentitas.trim() || null : null,
+        encryptedIdentitas: identityNumber ? encryptText(identityNumber) : null,
+        tamuLangganan: inlineGuest.tamuLangganan === true,
+      }
     }
 
     const ci = parseReservationDate(tanggalCheckIn)
@@ -215,17 +273,6 @@ export async function POST(request: NextRequest) {
         { error: 'Tanggal check-out harus setelah tanggal check-in' },
         { status: 400 }
       )
-    }
-
-    const guest = await prisma.guest.findUnique({ where: { id: guestId } })
-    if (!guest) {
-      return NextResponse.json({ error: 'Data tamu tidak ditemukan' }, { status: 404 })
-    }
-
-    const candidateAddress = guestAlamat !== undefined ? guestAlamat : guest.alamat
-    const addressCheck = validateGuestAddress(candidateAddress, { required: Boolean(walkIn) })
-    if (!addressCheck.valid) {
-      return NextResponse.json({ error: addressCheck.error }, { status: 400 })
     }
 
     const selectedRoomIds = Array.from(
@@ -288,15 +335,56 @@ export async function POST(request: NextRequest) {
         : 'CONFIRMED'
 
     const result = await prisma.$transaction(async (tx) => {
-      if (
-        guestAlamat !== undefined &&
-        addressCheck.value !== guest.alamat &&
-        (walkIn || addressCheck.value !== null)
-      ) {
-        await tx.guest.update({
-          where: { id: guestId },
-          data: { alamat: addressCheck.value },
+      let guest: Awaited<ReturnType<typeof tx.guest.create>>
+      if (newGuestInput) {
+        guest = await tx.guest.create({
+          data: {
+            nama: newGuestInput.nama,
+            alamat: newGuestInput.alamat,
+            telepon: newGuestInput.telepon,
+            kewarganegaraan: newGuestInput.kewarganegaraan,
+            jenisIdentitas: newGuestInput.jenisIdentitas,
+            nomorIdentitas: newGuestInput.encryptedIdentitas,
+            tamuLangganan: newGuestInput.tamuLangganan,
+          },
         })
+        await createAuditLogInTransaction(tx, {
+          userId: auth.user.id,
+          aksi: 'CREATE',
+          entitas: 'Guest',
+          entitasId: guest.id,
+          dataAfter: {
+            nama: guest.nama,
+            telepon: guest.telepon,
+            kewarganegaraan: guest.kewarganegaraan,
+            alamat: guest.alamat,
+            tamuLangganan: guest.tamuLangganan,
+          },
+          keterangan: `Mencatat tamu kunjungan: ${guest.nama}`,
+        })
+      } else {
+        const existingGuest = await tx.guest.findUnique({ where: { id: selectedGuestId } })
+        if (!existingGuest) throw new HttpError('Data tamu tidak ditemukan', 404)
+
+        const candidateAddress = guestAlamat !== undefined ? guestAlamat : existingGuest.alamat
+        const addressCheck = validateGuestAddress(candidateAddress, { required: true })
+        if (!addressCheck.valid) throw new HttpError(addressCheck.error, 400)
+        guest = existingGuest
+        if (addressCheck.value !== existingGuest.alamat) {
+          guest = await tx.guest.update({
+            where: { id: selectedGuestId },
+            data: { alamat: addressCheck.value },
+          })
+          await createAuditLogInTransaction(tx, {
+            userId: auth.user.id,
+            aksi: 'UPDATE',
+            entitas: 'Guest',
+            entitasId: guest.id,
+            dataBefore: { alamat: existingGuest.alamat },
+            dataAfter: { alamat: guest.alamat },
+            keterangan: `Memperbarui alamat tamu: ${guest.nama}`,
+          })
+        }
       }
 
       const property = await tx.property.findFirst({
@@ -309,23 +397,21 @@ export async function POST(request: NextRequest) {
       })
       const visit = await tx.kunjungan.create({
         data: {
-          guestId,
+          guestId: guest.id,
           createdById: auth.user.id,
         },
       })
       const actualCheckIn = walkIn ? new Date() : null
-      if (actualCheckIn) {
-        await assignVisitBukuTamuNumberInTransaction(tx, {
-          kunjunganId: visit.id,
-          checkInAt: actualCheckIn,
-          resetPeriod:
-            property?.bukuTamuResetPeriod === 'MONTHLY' ||
-            property?.bukuTamuResetPeriod === 'NEVER'
-              ? property.bukuTamuResetPeriod
-              : 'YEARLY',
-          startingNumber: property?.bukuTamuStartingNumber ?? 1,
-        })
-      }
+      const bukuTamu = await assignVisitBukuTamuNumberInTransaction(tx, {
+        kunjunganId: visit.id,
+        checkInAt: actualCheckIn ?? ci,
+        resetPeriod:
+          property?.bukuTamuResetPeriod === 'MONTHLY' ||
+          property?.bukuTamuResetPeriod === 'NEVER'
+            ? property.bukuTamuResetPeriod
+            : 'YEARLY',
+        startingNumber: property?.bukuTamuStartingNumber ?? 1,
+      })
 
       const rooms = selectedRoomIds.length
         ? await tx.room.findMany({
@@ -421,7 +507,7 @@ export async function POST(request: NextRequest) {
           data: {
             kodeBooking: generateReferenceCode('RES'),
             kunjunganId: visit.id,
-            guestId,
+            guestId: guest.id,
             roomId: assignedRoom.id,
             ratePlanId: null,
             tanggalCheckIn: ci,
@@ -503,6 +589,38 @@ export async function POST(request: NextRequest) {
           totalDiskon,
           subtotal: taxResult.subtotal,
         })
+
+        await createAuditLogInTransaction(tx, {
+          userId: auth.user.id,
+          aksi: 'CREATE',
+          entitas: 'Reservation',
+          entitasId: reservation.id,
+          dataAfter: {
+            kodeBooking: reservation.kodeBooking,
+            guestId: reservation.guestId,
+            roomId: reservation.roomId,
+            kunjunganId: visit.id,
+            status: reservation.status,
+            totalKeseluruhan: Math.round(reservation.totalKeseluruhan),
+            walkIn: Boolean(walkIn),
+          },
+          keterangan: `Membuat reservasi ${reservation.kodeBooking}${walkIn ? ' (Walk-In Check-In)' : ''}`,
+        })
+        if (totalDiskon > 0) {
+          await createAuditLogInTransaction(tx, {
+            userId: auth.user.id,
+            aksi: 'CREATE',
+            entitas: 'ReservationDiscount',
+            entitasId: reservation.id,
+            dataAfter: {
+              reservationId: reservation.id,
+              amount: totalDiskon,
+              reason: discountReason,
+              userId: auth.user.id,
+            },
+            keterangan: `Potongan harga reservasi ${reservation.kodeBooking}: Rp ${totalDiskon}`,
+          })
+        }
       }
 
       const otaPct = commissionPct
@@ -533,51 +651,21 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      return { visit, created }
+      return {
+        visit: {
+          ...visit,
+          nomorBukuTamu: bukuTamu.nomorBukuTamu,
+          bukuTamuPeriode: bukuTamu.bukuTamuPeriode,
+        },
+        created,
+        guest,
+      }
     })
-
-    await Promise.all(
-      result.created.flatMap((item) => [
-        createAuditLog({
-          userId: auth.user.id,
-          aksi: 'CREATE',
-          entitas: 'Reservation',
-          entitasId: item.reservation.id,
-          dataAfter: {
-            kodeBooking: item.reservation.kodeBooking,
-            guestId: item.reservation.guestId,
-            roomId: item.reservation.roomId,
-            kunjunganId: result.visit.id,
-            status: item.reservation.status,
-            totalKeseluruhan: Math.round(item.reservation.totalKeseluruhan),
-            walkIn: Boolean(walkIn),
-          },
-          keterangan: `Membuat reservasi ${item.reservation.kodeBooking}${walkIn ? ' (Walk-In Check-In)' : ''}`,
-        }),
-        ...(item.totalDiskon > 0
-          ? [
-              createAuditLog({
-                userId: auth.user.id,
-                aksi: 'CREATE',
-                entitas: 'ReservationDiscount',
-                entitasId: item.reservation.id,
-                dataAfter: {
-                  reservationId: item.reservation.id,
-                  amount: item.totalDiskon,
-                  reason: discountReason,
-                  userId: auth.user.id,
-                },
-                keterangan: `Potongan harga reservasi ${item.reservation.kodeBooking}: Rp ${item.totalDiskon}`,
-              }),
-            ]
-          : []),
-      ])
-    )
 
     const first = result.created[0]
     const reservations = result.created.map((item) => ({
       ...item.reservation,
-      guest: maskGuestIdentity(guest),
+      guest: maskGuestIdentity(result.guest),
       folio: item.folio,
     }))
     return NextResponse.json(
