@@ -1374,24 +1374,24 @@ export default function ReservasiPage() {
 
       {/* Modal: Buat Reservasi / Walk-in */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-              <div className="flex items-center gap-2.5">
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
+          <div className="bg-white w-full h-[100dvh] sm:h-auto sm:max-h-[92vh] sm:rounded-2xl sm:max-w-6xl shadow-xl flex flex-col overflow-hidden">
+            <div className="shrink-0 px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-2.5 min-w-0">
                 {isWalkIn ? (
-                  <div className="p-2 rounded-lg bg-emerald-100 text-emerald-700">
+                  <div className="p-2 rounded-lg bg-emerald-100 text-emerald-700 shrink-0">
                     <Zap className="w-5 h-5" />
                   </div>
                 ) : (
-                  <div className="p-2 rounded-lg bg-indigo-100 text-indigo-700">
+                  <div className="p-2 rounded-lg bg-indigo-100 text-indigo-700 shrink-0">
                     <CalendarCheck className="w-5 h-5" />
                   </div>
                 )}
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900">
+                <div className="min-w-0">
+                  <h2 className="text-base sm:text-lg font-bold text-slate-900 truncate">
                     {isWalkIn ? 'Walk-in Cepat (Langsung Check-in)' : 'Buat Reservasi Baru'}
                   </h2>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-slate-500 truncate">
                     {isWalkIn
                       ? 'Tamu langsung masuk kamar dan biaya malam pertama dicatat ke folio'
                       : 'Cek ketersediaan kamar otomatis sesuai tanggal menginap'}
@@ -1401,515 +1401,547 @@ export default function ReservasiPage() {
               <button
                 type="button"
                 onClick={() => setShowCreateModal(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 cursor-pointer"
+                aria-label="Tutup form reservasi"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
-              {formError && (
-                <div className="flex items-center gap-2 p-3 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{formError}</span>
-                </div>
-              )}
-
-              <section className="space-y-3 rounded-xl border border-slate-200 p-4">
-                <h3 className="text-sm font-semibold text-slate-800">Data Tamu</h3>
-                <div>
-                  <label htmlFor="old-guest-search" className="mb-1 block text-xs font-semibold text-slate-700">
-                    Tamu lama (nama / telepon)
-                  </label>
-                  <input
-                    id="old-guest-search"
-                    type="search"
-                    value={oldGuestSearch}
-                    maxLength={100}
-                    autoComplete="off"
-                    onChange={(event) => setOldGuestSearch(event.target.value)}
-                    placeholder="Masukkan minimal 3 karakter"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    Pencarian hanya menampilkan tamu langganan; nomor telepon disamarkan.
-                  </p>
-                  {oldGuestSearchLoading && (
-                    <p className="mt-2 text-xs text-slate-500" aria-live="polite">Mencari tamu lama...</p>
-                  )}
-                  {oldGuestSearchError && (
-                    <p className="mt-2 text-xs text-red-700" role="status">{oldGuestSearchError}</p>
-                  )}
-                  {oldGuestSearchResults.length > 0 && (
-                    <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-2">
-                      {oldGuestSearchResults.map((result) => (
-                        <li key={result.id}>
-                          <button
-                            type="button"
-                            disabled={guestDetailLoading}
-                            onClick={() => void selectExistingGuest(result)}
-                            className="flex w-full items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left text-xs hover:bg-indigo-50 disabled:opacity-50"
-                          >
-                            <span className="font-medium text-slate-800">{result.nama}</span>
-                            <span className="text-slate-600">{result.telepon ?? 'Telepon tidak tersedia'}</span>
-                            <span className="text-slate-500">
-                              {result.lastStay ? formatTanggalPendek(result.lastStay) : 'Belum ada riwayat'}
-                            </span>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {guestSearchQuery.length >= 3 &&
-                    !oldGuestSearchLoading &&
-                    !oldGuestSearchError &&
-                    oldGuestSearchResults.length === 0 && (
-                      <p className="mt-2 text-xs text-slate-500">Tidak ada tamu langganan yang cocok.</p>
-                    )}
-                </div>
-
-                {selectedGuest && (
-                  <div className="flex items-center justify-between rounded-lg bg-indigo-50 px-3 py-2 text-xs text-indigo-900">
-                    <span>Tamu lama dipilih: <strong>{selectedGuest.nama}</strong></span>
-                    <button
-                      type="button"
-                      onClick={clearExistingGuest}
-                      className="font-medium underline"
-                    >
-                      Input tamu baru
-                    </button>
+            <form onSubmit={handleCreateSubmit} className="flex-1 min-h-0 flex flex-col">
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
+                {formError && (
+                  <div className="flex items-center gap-2 p-3 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{formError}</span>
                   </div>
                 )}
 
-                {!selectedGuest && duplicateHint && (
-                  <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
-                    <span>Tamu serupa ditemukan: <strong>{duplicateHint.nama}</strong> · {duplicateHint.telepon}</span>
-                    <button
-                      type="button"
-                      onClick={() => void selectExistingGuest(duplicateHint)}
-                      className="shrink-0 font-semibold underline"
-                    >
-                      Gunakan tamu ini
-                    </button>
-                  </div>
-                )}
-                {!selectedGuest && duplicateHintError && (
-                  <p className="text-xs text-amber-800" role="status">{duplicateHintError}</p>
-                )}
-
-                <div>
-                  <label htmlFor="guest-name" className="mb-1 block text-xs font-semibold text-slate-700">
-                    Nama tamu <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    id="guest-name"
-                    type="text"
-                    required
-                    value={guestName}
-                    readOnly={Boolean(selectedGuest)}
-                    onChange={(event) => setGuestName(event.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 read-only:bg-slate-50"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <div className="mb-1 flex items-center justify-between">
-                      <label htmlFor="guest-address" className="text-xs font-semibold text-slate-700">
-                        Alamat <span className="text-red-500">*</span>
-                      </label>
-                      <span className="text-[11px] text-slate-400">
-                        {guestAlamat.length}/{MAX_GUEST_ADDRESS_LENGTH}
-                      </span>
-                    </div>
-                    <input
-                      id="guest-address"
-                      type="text"
-                      required
-                      maxLength={MAX_GUEST_ADDRESS_LENGTH}
-                      value={guestAlamat}
-                      onChange={(event) => setGuestAlamat(event.target.value.replace(/[\r\n]+/g, ' '))}
-                      placeholder="Alamat satu baris"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="guest-phone" className="mb-1 block text-xs font-semibold text-slate-700">
-                      Telepon
-                    </label>
-                    <input
-                      id="guest-phone"
-                      type="tel"
-                      value={guestPhone}
-                      readOnly={Boolean(selectedGuest)}
-                      onChange={(event) => setGuestPhone(event.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 read-only:bg-slate-50"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label htmlFor="guest-nationality" className="mb-1 block text-xs font-semibold text-slate-700">
-                      Kewarganegaraan
-                    </label>
-                    <input
-                      id="guest-nationality"
-                      type="text"
-                      required
-                      value={guestNationality}
-                      readOnly={Boolean(selectedGuest)}
-                      onChange={(event) => setGuestNationality(event.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 read-only:bg-slate-50"
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-4 items-start">
+                  {/* Kolom 1: Data Tamu */}
+                  <section className="md:col-span-1 lg:col-span-4 min-w-0 space-y-3 rounded-xl border border-slate-200 p-4 bg-white">
+                    <h3 className="text-sm font-semibold text-slate-800 border-b border-slate-100 pb-2">
+                      1. Data Tamu
+                    </h3>
                     <div>
-                      <label htmlFor="guest-identity-type" className="mb-1 block text-xs font-semibold text-slate-700">
-                        Jenis identitas
+                      <label htmlFor="old-guest-search" className="mb-1 block text-xs font-semibold text-slate-700">
+                        Tamu lama (nama / telepon)
+                      </label>
+                      <input
+                        id="old-guest-search"
+                        type="search"
+                        value={oldGuestSearch}
+                        maxLength={100}
+                        autoComplete="off"
+                        onChange={(event) => setOldGuestSearch(event.target.value)}
+                        placeholder="Masukkan minimal 3 karakter"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        Pencarian hanya menampilkan tamu langganan; nomor telepon disamarkan.
+                      </p>
+                      {oldGuestSearchLoading && (
+                        <p className="mt-2 text-xs text-slate-500" aria-live="polite">Mencari tamu lama...</p>
+                      )}
+                      {oldGuestSearchError && (
+                        <p className="mt-2 text-xs text-red-700" role="status">{oldGuestSearchError}</p>
+                      )}
+                      {oldGuestSearchResults.length > 0 && (
+                        <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-2">
+                          {oldGuestSearchResults.map((result) => (
+                            <li key={result.id}>
+                              <button
+                                type="button"
+                                disabled={guestDetailLoading}
+                                onClick={() => void selectExistingGuest(result)}
+                                className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-indigo-50 disabled:opacity-50"
+                              >
+                                <span className="font-medium text-slate-800 truncate">{result.nama}</span>
+                                <span className="text-slate-600 shrink-0">{result.telepon ?? 'Tanpa telp'}</span>
+                                <span className="text-slate-500 shrink-0">
+                                  {result.lastStay ? formatTanggalPendek(result.lastStay) : 'Baru'}
+                                </span>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {guestSearchQuery.length >= 3 &&
+                        !oldGuestSearchLoading &&
+                        !oldGuestSearchError &&
+                        oldGuestSearchResults.length === 0 && (
+                          <p className="mt-2 text-xs text-slate-500">Tidak ada tamu langganan yang cocok.</p>
+                        )}
+                    </div>
+
+                    {selectedGuest && (
+                      <div className="flex items-center justify-between gap-2 rounded-lg bg-indigo-50 px-3 py-2 text-xs text-indigo-900">
+                        <span className="truncate">Tamu lama dipilih: <strong>{selectedGuest.nama}</strong></span>
+                        <button
+                          type="button"
+                          onClick={clearExistingGuest}
+                          className="font-medium underline shrink-0"
+                        >
+                          Input tamu baru
+                        </button>
+                      </div>
+                    )}
+
+                    {!selectedGuest && duplicateHint && (
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                        <span>Tamu serupa: <strong>{duplicateHint.nama}</strong> · {duplicateHint.telepon}</span>
+                        <button
+                          type="button"
+                          onClick={() => void selectExistingGuest(duplicateHint)}
+                          className="shrink-0 font-semibold underline"
+                        >
+                          Gunakan
+                        </button>
+                      </div>
+                    )}
+                    {!selectedGuest && duplicateHintError && (
+                      <p className="text-xs text-amber-800" role="status">{duplicateHintError}</p>
+                    )}
+
+                    <div>
+                      <label htmlFor="guest-name" className="mb-1 block text-xs font-semibold text-slate-700">
+                        Nama tamu <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        id="guest-name"
+                        type="text"
+                        required
+                        value={guestName}
+                        readOnly={Boolean(selectedGuest)}
+                        onChange={(event) => setGuestName(event.target.value)}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 read-only:bg-slate-50"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="mb-1 flex items-center justify-between">
+                        <label htmlFor="guest-address" className="text-xs font-semibold text-slate-700">
+                          Alamat <span className="text-red-500">*</span>
+                        </label>
+                        <span className="text-[11px] text-slate-400">
+                          {guestAlamat.length}/{MAX_GUEST_ADDRESS_LENGTH}
+                        </span>
+                      </div>
+                      <input
+                        id="guest-address"
+                        type="text"
+                        required
+                        maxLength={MAX_GUEST_ADDRESS_LENGTH}
+                        value={guestAlamat}
+                        onChange={(event) => setGuestAlamat(event.target.value.replace(/[\r\n]+/g, ' '))}
+                        placeholder="Alamat satu baris"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label htmlFor="guest-phone" className="mb-1 block text-xs font-semibold text-slate-700">
+                          Telepon
+                        </label>
+                        <input
+                          id="guest-phone"
+                          type="tel"
+                          value={guestPhone}
+                          readOnly={Boolean(selectedGuest)}
+                          onChange={(event) => setGuestPhone(event.target.value)}
+                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 read-only:bg-slate-50"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="guest-nationality" className="mb-1 block text-xs font-semibold text-slate-700">
+                          Kewarganegaraan
+                        </label>
+                        <input
+                          id="guest-nationality"
+                          type="text"
+                          required
+                          value={guestNationality}
+                          readOnly={Boolean(selectedGuest)}
+                          onChange={(event) => setGuestNationality(event.target.value)}
+                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 read-only:bg-slate-50"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                      <div className="sm:col-span-5">
+                        <label htmlFor="guest-identity-type" className="mb-1 block text-xs font-semibold text-slate-700">
+                          Jenis identitas
+                        </label>
+                        <select
+                          id="guest-identity-type"
+                          value={guestIdentityType}
+                          disabled={Boolean(selectedGuest)}
+                          onChange={(event) => setGuestIdentityType(event.target.value)}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm disabled:bg-slate-50"
+                        >
+                          <option value="KTP">KTP</option>
+                          <option value="PASPOR">Paspor</option>
+                          <option value="SIM">SIM</option>
+                        </select>
+                      </div>
+                      <div className="sm:col-span-7">
+                        <label htmlFor="guest-identity-number" className="mb-1 block text-xs font-semibold text-slate-700">
+                          Nomor identitas
+                        </label>
+                        <input
+                          id="guest-identity-number"
+                          type="password"
+                          autoComplete="off"
+                          value={guestIdentityNumber}
+                          readOnly={Boolean(selectedGuest)}
+                          onChange={(event) => setGuestIdentityNumber(event.target.value)}
+                          placeholder={selectedGuest ? 'Sudah tercatat (tersamarkan)' : ''}
+                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 read-only:bg-slate-50"
+                        />
+                      </div>
+                    </div>
+
+                    {!selectedGuest && (
+                      <div className="rounded-lg bg-slate-50 p-3">
+                        <label className="flex items-start gap-2 text-xs sm:text-sm font-medium text-slate-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={saveGuestForNextTime}
+                            onChange={(event) => setSaveGuestForNextTime(event.target.checked)}
+                            className="mt-0.5 shrink-0"
+                          />
+                          <span>Simpan data tamu untuk check-in berikutnya (tamu langganan)</span>
+                        </label>
+                        <p className="ml-6 mt-1 text-[11px] text-slate-600">
+                          Tanyakan persetujuan tamu. Jika tidak dicentang, data tetap tercatat di buku tamu kunjungan ini, tetapi tidak muncul di pencarian tamu lama.
+                        </p>
+                      </div>
+                    )}
+
+                    {selectedGuest?.flagBlacklist && (
+                      <div className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-800">
+                        Peringatan: Tamu ini memiliki status <strong>BLACKLIST</strong>.
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Kolom 2: Menginap & Kamar */}
+                  <section className="md:col-span-1 lg:col-span-4 min-w-0 space-y-3 rounded-xl border border-slate-200 p-4 bg-white">
+                    <h3 className="text-sm font-semibold text-slate-800 border-b border-slate-100 pb-2">
+                      2. Tanggal &amp; Kamar
+                    </h3>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                      <div className="sm:col-span-5">
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Check-In <span className="text-red-500">*</span>
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={tanggalCheckIn}
+                          onChange={(e) => {
+                            const nextCheckIn = e.target.value
+                            setTanggalCheckIn(nextCheckIn)
+                            if (!nextCheckIn || !tanggalCheckOut || tanggalCheckOut <= nextCheckIn) {
+                              setAvailableRooms([])
+                              setCheckingAvailability(false)
+                            } else {
+                              setCheckingAvailability(true)
+                            }
+                          }}
+                          className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div className="sm:col-span-5">
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Check-Out <span className="text-red-500">*</span>
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={tanggalCheckOut}
+                          onChange={(e) => {
+                            const nextCheckOut = e.target.value
+                            setTanggalCheckOut(nextCheckOut)
+                            if (!tanggalCheckIn || !nextCheckOut || nextCheckOut <= tanggalCheckIn) {
+                              setAvailableRooms([])
+                              setCheckingAvailability(false)
+                            } else {
+                              setCheckingAvailability(true)
+                            }
+                          }}
+                          className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <div className="px-2 py-2 bg-slate-100 rounded-lg text-xs font-semibold text-slate-800 text-center whitespace-nowrap">
+                          {jumlahMalamPreview} Mlm
+                        </div>
+                      </div>
+                      {dateRangeLabel && (
+                        <p className="sm:col-span-12 -mt-0.5 text-xs text-slate-600">
+                          {dateRangeLabel}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Pilih Kamar <span className="text-red-500">*</span>
+                        {checkingAvailability && (
+                          <span className="ml-1.5 text-indigo-600 font-normal">
+                            (Mengecek...)
+                          </span>
+                        )}
                       </label>
                       <select
-                        id="guest-identity-type"
-                        value={guestIdentityType}
-                        disabled={Boolean(selectedGuest)}
-                        onChange={(event) => setGuestIdentityType(event.target.value)}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm disabled:bg-slate-50"
+                        required
+                        value={roomId}
+                        onChange={(e) => setRoomId(e.target.value)}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
                       >
-                        <option value="KTP">KTP</option>
-                        <option value="PASPOR">Paspor</option>
-                        <option value="SIM">SIM</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label htmlFor="guest-identity-number" className="mb-1 block text-xs font-semibold text-slate-700">
-                        Nomor identitas
-                      </label>
-                      <input
-                        id="guest-identity-number"
-                        type="password"
-                        autoComplete="off"
-                        value={guestIdentityNumber}
-                        readOnly={Boolean(selectedGuest)}
-                        onChange={(event) => setGuestIdentityNumber(event.target.value)}
-                        placeholder={selectedGuest ? 'Sudah tercatat (tersamarkan)' : ''}
-                        className="w-full rounded-lg border border-slate-300 px-2 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 read-only:bg-slate-50"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {!selectedGuest && (
-                  <div className="rounded-lg bg-slate-50 p-3">
-                    <label className="flex items-start gap-2 text-sm font-medium text-slate-800">
-                      <input
-                        type="checkbox"
-                        checked={saveGuestForNextTime}
-                        onChange={(event) => setSaveGuestForNextTime(event.target.checked)}
-                        className="mt-0.5"
-                      />
-                      <span>Simpan data tamu untuk check-in berikutnya (tamu langganan)</span>
-                    </label>
-                    <p className="ml-6 mt-1 text-xs text-slate-600">
-                      Tanyakan persetujuan tamu. Jika tidak dicentang, data tetap tercatat di buku tamu kunjungan ini, tetapi tidak muncul di pencarian tamu lama.
-                    </p>
-                  </div>
-                )}
-
-                {selectedGuest?.flagBlacklist && (
-                  <div className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-800">
-                    Peringatan: Tamu ini memiliki status <strong>BLACKLIST</strong>.
-                  </div>
-                )}
-              </section>
-
-              {/* Tanggal Check-In & Check-Out */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Tanggal Check-In <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={tanggalCheckIn}
-                    onChange={(e) => {
-                      const nextCheckIn = e.target.value
-                      setTanggalCheckIn(nextCheckIn)
-                      if (!nextCheckIn || !tanggalCheckOut || tanggalCheckOut <= nextCheckIn) {
-                        setAvailableRooms([])
-                        setCheckingAvailability(false)
-                      } else {
-                        setCheckingAvailability(true)
-                      }
-                    }}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Tanggal Check-Out <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={tanggalCheckOut}
-                    onChange={(e) => {
-                      const nextCheckOut = e.target.value
-                      setTanggalCheckOut(nextCheckOut)
-                      if (!tanggalCheckIn || !nextCheckOut || nextCheckOut <= tanggalCheckIn) {
-                        setAvailableRooms([])
-                        setCheckingAvailability(false)
-                      } else {
-                        setCheckingAvailability(true)
-                      }
-                    }}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-                <div className="flex flex-col justify-end">
-                  <div className="px-3 py-2 bg-slate-100 rounded-lg text-sm font-semibold text-slate-800 text-center">
-                    {jumlahMalamPreview} Malam
-                  </div>
-                </div>
-                {dateRangeLabel && (
-                  <p className="sm:col-span-3 -mt-1 text-xs text-slate-600">
-                    {dateRangeLabel}
-                  </p>
-                )}
-              </div>
-
-              {/* Pilih Kamar */}
-              <div className="grid grid-cols-1 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Pilih Kamar <span className="text-red-500">*</span>
-                    {checkingAvailability && (
-                      <span className="ml-1.5 text-indigo-600 font-normal">
-                        (Mengecek...)
-                      </span>
-                    )}
-                  </label>
-                  <select
-                    required
-                    value={roomId}
-                    onChange={(e) => setRoomId(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-                  >
-                    <option value="">
-                      {isWalkIn ? '-- Pilih Kamar Tersedia --' : '-- Pilih Kamar --'}
-                    </option>
-                    {availableRooms.map((rm) => (
-                      <option key={rm.id} value={rm.id}>
-                        Kamar {rm.nomor} &ndash; {rm.roomType?.nama || 'Standar'}
-                        {rm.lantai ? ` (Lt. ${rm.lantai})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    {availableRooms.length} kamar tersedia. Pilih beberapa kamar untuk satu
-                    kunjungan bila diperlukan.
-                  </p>
-                  {availableRooms.some((room) => room.id !== roomId) && (
-                    <fieldset className="mt-2 max-h-32 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-2">
-                      <legend className="px-1 text-[11px] font-medium text-slate-600">
-                        Kamar tambahan
-                      </legend>
-                      {availableRooms
-                        .filter((room) => room.id !== roomId)
-                        .map((room) => (
-                          <label
-                            key={room.id}
-                            className="flex items-center gap-2 text-xs text-slate-700"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={additionalRoomIds.includes(room.id)}
-                              onChange={(event) =>
-                                setAdditionalRoomIds((current) =>
-                                  event.target.checked
-                                    ? [...current, room.id]
-                                    : current.filter((id) => id !== room.id)
-                                )
-                              }
-                              className="rounded border-slate-300 text-indigo-600"
-                            />
-                            Kamar {room.nomor} · {room.roomType?.nama || 'Standar'}
-                          </label>
+                        <option value="">
+                          {isWalkIn ? '-- Pilih Kamar Tersedia --' : '-- Pilih Kamar --'}
+                        </option>
+                        {availableRooms.map((rm) => (
+                          <option key={rm.id} value={rm.id}>
+                            Kamar {rm.nomor} &ndash; {rm.roomType?.nama || 'Standar'}
+                            {rm.lantai ? ` (Lt. ${rm.lantai})` : ''}
+                          </option>
                         ))}
-                    </fieldset>
-                  )}
-                </div>
-              </div>
-
-              {/* Sumber Booking */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Sumber Booking
-                  </label>
-                  <select
-                    value={sumberBooking}
-                    onChange={(e) => setSumberBooking(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-                  >
-                    {SUMBER_BOOKING_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* Potongan harga */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Potongan harga (opsional) · Rp
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={diskonNominal}
-                    onChange={(e) => setDiskonNominal(e.target.value)}
-                    placeholder="0"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Alasan potongan {Number(diskonNominal) > 0 && <span className="text-red-500">*</span>}
-                  </label>
-                  <input
-                    type="text"
-                    required={Number(diskonNominal) > 0}
-                    minLength={3}
-                    maxLength={100}
-                    value={alasanDiskon}
-                    onChange={(e) => setAlasanDiskon(e.target.value)}
-                    placeholder="3–100 karakter"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-              </div>
-
-              {/* Tamu Dewasa / Anak & Tambahan */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-center">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Dewasa</label>
-                  <input
-                    type="number"
-                    min="1"
-                    value={jumlahDewasa}
-                    onChange={(e) => setJumlahDewasa(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Anak</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={jumlahAnak}
-                    onChange={(e) => setJumlahAnak(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Catatan Reservasi
-                </label>
-                <textarea
-                  rows={2}
-                  value={catatan}
-                  onChange={(e) => setCatatan(e.target.value)}
-                  placeholder="Permintaan khusus tamu..."
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
-
-              {/* Server-calculated price preview */}
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3" aria-live="polite">
-                <h3 className="text-sm font-semibold text-slate-800">Rincian harga menginap</h3>
-                {pricePreviewLoading && (
-                  <p className="text-xs text-slate-500">Menghitung tarif...</p>
-                )}
-                {pricePreviewError && (
-                  <p className="text-sm text-red-700">{pricePreviewError}</p>
-                )}
-                {!pricePreviewLoading && !pricePreviewError && selectedRoomIds.length === 0 && (
-                  <p className="text-xs text-slate-500">Pilih kamar untuk melihat estimasi harga.</p>
-                )}
-                {pricePreview && (
-                  <>
-                    <div className="divide-y divide-slate-200">
-                      {pricePreview.rooms.map((item) => (
-                        <div key={item.roomId} className="py-2 text-sm">
-                          <div className="font-medium text-slate-800">
-                            Kamar {item.roomNumber} · {item.roomTypeName}
-                          </div>
-                          <div className="flex justify-between gap-3 text-xs text-slate-600">
-                            <span>Tarif {formatRupiah(item.ratePerNight)} × {item.nights} malam</span>
-                            <span>{formatRupiah(item.subtotal)}</span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                    <dl className="space-y-1 border-t border-slate-200 pt-2 text-sm">
-                      <div className="flex justify-between gap-3">
-                        <dt>Subtotal</dt>
-                        <dd>{formatRupiah(pricePreview.subtotal)}</dd>
-                      </div>
-                      <div className="flex justify-between gap-3 text-rose-700">
-                        <dt>Potongan harga</dt>
-                        <dd>-{formatRupiah(pricePreview.discount)}</dd>
-                      </div>
-                      <div className="flex justify-between gap-3 border-t border-slate-200 pt-2 font-bold text-indigo-700">
-                        <dt>TOTAL AKHIR</dt>
-                        <dd>{formatRupiah(pricePreview.total)}</dd>
-                      </div>
-                    </dl>
-                    {pricePreview.requiresFinancialKey && (
-                      <p className="text-sm font-medium text-amber-800">
-                        Potongan di atas 20% perlu Kunci Keuangan
+                      </select>
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        {availableRooms.length} kamar tersedia. Pilih beberapa kamar untuk satu
+                        kunjungan bila diperlukan.
                       </p>
-                    )}
-                  </>
-                )}
+                      {availableRooms.some((room) => room.id !== roomId) && (
+                        <fieldset className="mt-2 max-h-40 overflow-y-auto rounded-lg border border-slate-200 p-2">
+                          <legend className="px-1 text-[11px] font-medium text-slate-600">
+                            Kamar tambahan
+                          </legend>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            {availableRooms
+                              .filter((room) => room.id !== roomId)
+                              .map((room) => (
+                                <label
+                                  key={room.id}
+                                  className="flex items-center gap-2 rounded px-1.5 py-1 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={additionalRoomIds.includes(room.id)}
+                                    onChange={(event) =>
+                                      setAdditionalRoomIds((current) =>
+                                        event.target.checked
+                                          ? [...current, room.id]
+                                          : current.filter((id) => id !== room.id)
+                                      )
+                                    }
+                                    className="rounded border-slate-300 text-indigo-600 shrink-0"
+                                  />
+                                  <span className="truncate">
+                                    Kmr {room.nomor} · {room.roomType?.nama || 'Standar'}
+                                  </span>
+                                </label>
+                              ))}
+                          </div>
+                        </fieldset>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5">
+                      <div className="col-span-2 sm:col-span-6">
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Sumber Booking
+                        </label>
+                        <select
+                          value={sumberBooking}
+                          onChange={(e) => setSumberBooking(e.target.value)}
+                          className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                        >
+                          {SUMBER_BOOKING_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="col-span-1 sm:col-span-3">
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Dewasa</label>
+                        <input
+                          type="number"
+                          min="1"
+                          value={jumlahDewasa}
+                          onChange={(e) => setJumlahDewasa(e.target.value)}
+                          className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div className="col-span-1 sm:col-span-3">
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Anak</label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={jumlahAnak}
+                          onChange={(e) => setJumlahAnak(e.target.value)}
+                          className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Catatan Reservasi
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={catatan}
+                        onChange={(e) => setCatatan(e.target.value)}
+                        placeholder="Permintaan khusus tamu..."
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                  </section>
+
+                  {/* Kolom 3: Potongan & Rincian Harga */}
+                  <section className="md:col-span-2 lg:col-span-4 min-w-0 space-y-3 rounded-xl border border-slate-200 p-4 bg-slate-50/70 lg:sticky lg:top-0">
+                    <h3 className="text-sm font-semibold text-slate-800 border-b border-slate-200 pb-2">
+                      3. Potongan &amp; Rincian Harga
+                    </h3>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Potongan harga (opsional) · Rp
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={diskonNominal}
+                          onChange={(e) => setDiskonNominal(e.target.value)}
+                          placeholder="0"
+                          className="w-full px-3 py-2 text-sm border border-slate-300 bg-white rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Alasan potongan {Number(diskonNominal) > 0 && <span className="text-red-500">*</span>}
+                        </label>
+                        <input
+                          type="text"
+                          required={Number(diskonNominal) > 0}
+                          minLength={3}
+                          maxLength={100}
+                          value={alasanDiskon}
+                          onChange={(e) => setAlasanDiskon(e.target.value)}
+                          placeholder="3–100 karakter"
+                          className="w-full px-3 py-2 text-sm border border-slate-300 bg-white rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Server-calculated price preview */}
+                    <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-2.5" aria-live="polite">
+                      <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                        Rincian harga menginap
+                      </h4>
+                      {pricePreviewLoading && (
+                        <p className="text-xs text-slate-500">Menghitung tarif...</p>
+                      )}
+                      {pricePreviewError && (
+                        <p className="text-sm text-red-700">{pricePreviewError}</p>
+                      )}
+                      {!pricePreviewLoading && !pricePreviewError && selectedRoomIds.length === 0 && (
+                        <p className="text-xs text-slate-500">Pilih kamar untuk melihat estimasi harga.</p>
+                      )}
+                      {pricePreview && (
+                        <>
+                          <div className="divide-y divide-slate-200">
+                            {pricePreview.rooms.map((item) => (
+                              <div key={item.roomId} className="py-1.5 text-sm">
+                                <div className="font-medium text-slate-800">
+                                  Kamar {item.roomNumber} · {item.roomTypeName}
+                                </div>
+                                <div className="flex justify-between gap-3 text-xs text-slate-600">
+                                  <span>Tarif {formatRupiah(item.ratePerNight)} × {item.nights} malam</span>
+                                  <span>{formatRupiah(item.subtotal)}</span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                          <dl className="space-y-1 border-t border-slate-200 pt-2 text-sm">
+                            <div className="flex justify-between gap-3">
+                              <dt className="text-slate-600">Subtotal</dt>
+                              <dd>{formatRupiah(pricePreview.subtotal)}</dd>
+                            </div>
+                            <div className="flex justify-between gap-3 text-rose-700">
+                              <dt>Potongan harga</dt>
+                              <dd>-{formatRupiah(pricePreview.discount)}</dd>
+                            </div>
+                            <div className="flex justify-between gap-3 border-t border-slate-200 pt-2 font-bold text-indigo-700">
+                              <dt>TOTAL AKHIR</dt>
+                              <dd>{formatRupiah(pricePreview.total)}</dd>
+                            </div>
+                          </dl>
+                          {pricePreview.requiresFinancialKey && (
+                            <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                              Potongan di atas 20% perlu Kunci Keuangan
+                            </p>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </section>
+                </div>
               </div>
 
-              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => setShowCreateModal(false)}
-                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={
-                    submitting ||
-                    pricePreviewLoading ||
-                    Boolean(pricePreviewError) ||
-                    !pricePreview ||
-                    pricePreview.requiresFinancialKey
-                  }
-                  className={`px-5 py-2 text-sm font-medium text-white rounded-lg shadow-xs transition cursor-pointer ${
-                    isWalkIn
-                      ? 'bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400'
-                      : 'bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400'
-                  }`}
-                >
-                  {submitting
-                    ? 'Menyimpan...'
-                    : isWalkIn
-                      ? 'Simpan & Check-in Sekarang'
-                      : 'Simpan Reservasi'}
-                </button>
+              {/* Sticky Footer Action Bar */}
+              <div className="shrink-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 px-4 sm:px-6 py-3 border-t border-slate-200 bg-slate-50">
+                <div className="flex items-center justify-between sm:justify-start gap-3 text-sm">
+                  <span className="text-xs text-slate-500">
+                    {selectedRoomIds.length} kamar · {jumlahMalamPreview} malam
+                  </span>
+                  {pricePreview ? (
+                    <span className="font-bold text-indigo-700">
+                      Total: {formatRupiah(pricePreview.total)}
+                    </span>
+                  ) : pricePreviewLoading ? (
+                    <span className="text-xs text-slate-500">Menghitung tarif...</span>
+                  ) : null}
+                </div>
+                <div className="flex items-center justify-end gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateModal(false)}
+                    className="flex-1 sm:flex-none px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={
+                      submitting ||
+                      pricePreviewLoading ||
+                      Boolean(pricePreviewError) ||
+                      !pricePreview ||
+                      pricePreview.requiresFinancialKey
+                    }
+                    className={`flex-1 sm:flex-none px-5 py-2 text-sm font-medium text-white rounded-lg shadow-xs transition cursor-pointer ${
+                      isWalkIn
+                        ? 'bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400'
+                        : 'bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400'
+                    }`}
+                  >
+                    {submitting
+                      ? 'Menyimpan...'
+                      : isWalkIn
+                        ? 'Simpan & Check-in Sekarang'
+                        : 'Simpan Reservasi'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
