@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react'
 import { formatRupiah, formatTanggalPendek } from '@/lib/format'
+import { useFinancialKey } from '@/components/FinancialKeyContext'
 
 type TabKey = 'harian' | 'berulang' | 'kas-kecil' | 'kategori'
 
@@ -22,7 +23,6 @@ interface UserSummary {
   id: string
   nama: string
   username: string
-  role: 'OWNER' | 'MANAJER' | 'RESEPSIONIS' | 'ADMIN_KEUANGAN'
 }
 
 interface ExpenseCategory {
@@ -31,6 +31,11 @@ interface ExpenseCategory {
   departemen: 'KAMAR' | 'FNB' | 'TAK_TERDISTRIBUSI' | 'TETAP'
   kodeUsali: string | null
   aktif: boolean
+}
+
+interface ExpenseCategoryOption {
+  id: string
+  nama: string
 }
 
 interface Expense {
@@ -108,12 +113,13 @@ function hitungPreviewAlokasi(nominalStr: string, awal: string, akhir: string): 
 }
 
 export default function PengeluaranPage() {
+  const { unlocked: financialUnlocked } = useFinancialKey()
   const today = useMemo(() => getTodayWIBClient(), [])
   const [activeTab, setActiveTab] = useState<TabKey>('harian')
-  const [currentUser, setCurrentUser] = useState<UserSummary | null>(null)
 
   const [expenses, setExpenses] = useState<Expense[]>([])
   const [categories, setCategories] = useState<ExpenseCategory[]>([])
+  const [categoryOptions, setCategoryOptions] = useState<ExpenseCategoryOption[]>([])
   const [recurringExpenses, setRecurringExpenses] = useState<RecurringExpense[]>([])
   const [pettyCash, setPettyCash] = useState<PettyCashEntry[]>([])
   const [pettyCashSaldo, setPettyCashSaldo] = useState(0)
@@ -123,6 +129,10 @@ export default function PengeluaranPage() {
   const [processingId, setProcessingId] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
+  const [lockedAcknowledgement, setLockedAcknowledgement] = useState<{
+    id: string
+    status: string
+  } | null>(null)
 
   // Filter state
   const [filterFrom, setFilterFrom] = useState('')
@@ -156,11 +166,8 @@ export default function PengeluaranPage() {
   const [catDepartemen, setCatDepartemen] = useState<'KAMAR' | 'FNB' | 'TAK_TERDISTRIBUSI' | 'TETAP'>('TAK_TERDISTRIBUSI')
   const [catKodeUsali, setCatKodeUsali] = useState('')
 
-  const canWrite =
-    !currentUser ||
-    ['OWNER', 'MANAJER', 'ADMIN_KEUANGAN'].includes(currentUser.role)
-  const canApprove =
-    currentUser?.role === 'OWNER' || currentUser?.role === 'MANAJER'
+  const canWrite = true
+  const canApprove = true
 
   const fetchPengeluaran = useCallback(async () => {
     setLoading(true)
@@ -182,6 +189,7 @@ export default function PengeluaranPage() {
       const cats: ExpenseCategory[] = data.categories || []
       setExpenses(data.expenses || [])
       setCategories(cats)
+      setCategoryOptions(cats.map(({ id, nama }) => ({ id, nama })))
       setRecurringExpenses(data.recurringExpenses || [])
       setPettyCash(data.pettyCash || [])
       setPettyCashSaldo(data.pettyCashSaldo ?? 0)
@@ -197,18 +205,45 @@ export default function PengeluaranPage() {
     }
   }, [filterFrom, filterTo, filterDept])
 
-  useEffect(() => {
-    fetch('/api/auth/me')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data?.user) setCurrentUser(data.user)
-      })
-      .catch(() => null)
+  const fetchLockedCategoryOptions = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const res = await fetch('/api/pengeluaran/categories')
+      const data = await res.json()
+      if (!res.ok) {
+        setError(data.error || 'Gagal memuat kategori pengeluaran.')
+        return
+      }
+      const options: ExpenseCategoryOption[] = data.categories || []
+      setCategoryOptions(options)
+      setExpCategoryId((previous) =>
+        options.some(({ id }) => id === previous) ? previous : options[0]?.id || ''
+      )
+    } catch {
+      setError('Gagal terhubung ke server.')
+    } finally {
+      setLoading(false)
+    }
   }, [])
 
   useEffect(() => {
-    fetchPengeluaran()
-  }, [fetchPengeluaran])
+    const timer = window.setTimeout(() => {
+      if (financialUnlocked) {
+        setLockedAcknowledgement(null)
+        void fetchPengeluaran()
+        return
+      }
+      setExpenses([])
+      setCategories([])
+      setCategoryOptions([])
+      setRecurringExpenses([])
+      setPettyCash([])
+      setPettyCashSaldo(0)
+      void fetchLockedCategoryOptions()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [fetchLockedCategoryOptions, fetchPengeluaran, financialUnlocked])
 
   function notifySuccess(msg: string) {
     setSuccess(msg)
@@ -242,12 +277,20 @@ export default function PengeluaranPage() {
         setError(data.error || 'Gagal menyimpan pengeluaran.')
         return
       }
+      if (!financialUnlocked) {
+        setLockedAcknowledgement({ id: data.id, status: data.status })
+        setExpCategoryId('')
+        setExpNominal('')
+        setExpVendor('')
+        setExpCatatan('')
+        return
+      }
       setExpNominal('')
       setExpVendor('')
       setExpCatatan('')
       const statusLabel =
         data.expense?.statusApproval === 'PENDING'
-          ? 'Menunggu persetujuan Manajer/Owner (nominal >= Rp 1.000.000).'
+          ? 'Menunggu persetujuan sesuai prosedur.'
           : 'Pengeluaran berhasil dicatat.'
       notifySuccess(statusLabel)
       await fetchPengeluaran()
@@ -420,6 +463,126 @@ export default function PengeluaranPage() {
     { key: 'kas-kecil', label: 'Kas Kecil', icon: Wallet },
     { key: 'kategori', label: 'Kategori (USALI)', icon: FolderTree },
   ]
+
+  if (!financialUnlocked) {
+    return (
+      <div className="mx-auto max-w-3xl space-y-6">
+        <header>
+          <h1 className="text-2xl font-bold text-slate-900">Pencatatan Pengeluaran</h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Kunci Keuangan terkunci. Pencatatan bersifat tulis-saja dan rincian tidak ditampilkan kembali.
+          </p>
+        </header>
+        {error && (
+          <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+            {error}
+          </p>
+        )}
+        {lockedAcknowledgement && (
+          <pre className="overflow-x-auto rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+            {JSON.stringify(lockedAcknowledgement)}
+          </pre>
+        )}
+        <form onSubmit={handleSubmitExpense} className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
+          <h2 className="font-semibold text-slate-900">Pengeluaran Baru</h2>
+          <label className="block text-sm font-medium text-slate-700">
+            Kategori
+            <select
+              required
+              value={expCategoryId}
+              onChange={(event) => setExpCategoryId(event.target.value)}
+              disabled={loading || categoryOptions.length === 0}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 disabled:opacity-50"
+            >
+              <option value="" disabled>
+                {loading ? 'Memuat kategori...' : 'Pilih kategori'}
+              </option>
+              {categoryOptions.map((category) => (
+                <option key={category.id} value={category.id}>
+                  {category.nama}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="block text-sm font-medium text-slate-700">
+              Tanggal
+              <input
+                type="date"
+                required
+                value={expTanggal}
+                onChange={(event) => setExpTanggal(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
+              />
+            </label>
+            <label className="block text-sm font-medium text-slate-700">
+              Nominal (Rp)
+              <input
+                type="number"
+                required
+                min={1}
+                value={expNominal}
+                onChange={(event) => setExpNominal(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
+              />
+            </label>
+            <label className="block text-sm font-medium text-slate-700">
+              Metode bayar
+              <select
+                value={expMetodeBayar}
+                onChange={(event) =>
+                  setExpMetodeBayar(event.target.value as 'TUNAI' | 'TRANSFER' | 'KAS_KECIL')
+                }
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
+              >
+                <option value="TUNAI">Tunai</option>
+                <option value="TRANSFER">Transfer</option>
+                <option value="KAS_KECIL">Kas kecil</option>
+              </select>
+            </label>
+            <label className="block text-sm font-medium text-slate-700">
+              Jenis beban
+              <select
+                value={expJenisBeban}
+                onChange={(event) =>
+                  setExpJenisBeban(event.target.value as 'OPERASIONAL' | 'INVESTASI')
+                }
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
+              >
+                <option value="OPERASIONAL">Operasional</option>
+                <option value="INVESTASI">Investasi</option>
+              </select>
+            </label>
+            <label className="block text-sm font-medium text-slate-700">
+              Vendor (opsional)
+              <input
+                type="text"
+                value={expVendor}
+                onChange={(event) => setExpVendor(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
+              />
+            </label>
+            <label className="block text-sm font-medium text-slate-700">
+              Catatan (opsional)
+              <input
+                type="text"
+                value={expCatatan}
+                onChange={(event) => setExpCatatan(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
+              />
+            </label>
+          </div>
+          <button
+            type="submit"
+            disabled={submitting || !expCategoryId}
+            className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+          >
+            {submitting ? 'Menyimpan...' : 'Simpan Pengeluaran'}
+          </button>
+        </form>
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">

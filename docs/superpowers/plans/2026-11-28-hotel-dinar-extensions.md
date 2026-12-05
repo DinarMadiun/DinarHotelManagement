@@ -1,220 +1,92 @@
-# Hotel Din.Ar Extensions (M1–M5) Implementation Plan
+# Hotel Din.Ar Extensions (`M0` – `M7`, Consolidated Work Order + Final M2 Review) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan milestone-by-milestone, stopping at the end of each milestone for partner approval. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Fix and extend the existing `hotel-app` PMS for Hotel Din.Ar (Madiun) across five shippable milestones (M1–M5): guest address register & check-in validation, 21-room & room-type tariff reconciliation, WIB stay price calculation with configurable surcharge rules, two-copy "BUKTI PEMBAYARAN" receipt with Indonesian terbilang, and editable operational settings.
+**Goal:** Fix and extend the existing `hotel-app` into Hotel Din.Ar's PC-only operational & cash-book system across milestones `M0`, `M1`, `M2`, `M2A`, `M3`, `M4`, `M5`, `M6`, and `M7`, governed by [docs/DECISIONS.md](../../DECISIONS.md).
 
-**Architecture:** Preserve the existing Next.js 16 App Router + Prisma 5 (PostgreSQL/Supabase) + Tailwind v4 architecture without renaming or moving existing files. Pure domain logic (`guest-validation.ts`, `stay-pricing.ts`, `terbilang.ts`, `invoice-number.ts`) lives in `src/lib/` under strict TDD with Vitest; database changes in M2 are strictly additive (`CREATE TABLE` / nullable or defaulted `ALTER TABLE ADD COLUMN`) and gated on partner backup and approval before execution.
+**Architecture:** Keep Next.js 16 App Router + Prisma 5 (PostgreSQL) + Tailwind v4 without moving/renaming existing files, using **raw SQL migrations (`migration.sql` + `rollback.sql`) ONLY** (never `prisma migrate deploy` or `prisma db push`). Defer digital `Invoice` (`A1`) in favor of a Visit Receipt Print View; round all `DOUBLE PRECISION` money values to whole Rupiah at boundaries (`Item 9`); present a verified spreadsheet library vs. CSV vs. custom comparison **before** `M5` and `M7` (`Item 1` — no custom `xlsx-oo.ts` written prematurely).
 
-**Tech Stack:** Next.js 16.4.6 (`--webpack`), React 19.3, TypeScript 5, Prisma 5.22 (PostgreSQL), Tailwind CSS 4, Vitest 5.1, `pnpm@11.20.0`.
-
-**Spec:** Partner requirements R1–R7 in conversation prompt (2026-11-28).
-
-## Global Constraints
-
-- Do not recreate the project, change the stack, replace libraries, rename or move files, or rewrite working code.
-- Database changes must be additive and reversible (new nullable columns or new tables, safe defaults). Never drop, rename, or retype existing columns or data.
-- **Migration Gate:** Do NOT run any migration against a database that holds real data — show the exact SQL migration first and wait for partner approval (partner backs up first).
-- All user-facing text in Indonesian; code identifiers, comments, and commit messages in English.
-- Currency formatted as `"Rp 180.000"` (`id-ID`), dates `dd/mm/yyyy`, 24-hour times, timezone `Asia/Jakarta` (WIB).
-- Never log or print guest personal data (name, address, ID number, phone). No secrets in repo. Do not deploy.
-- Work on feature branch `feat/hotel-dinar-extensions` with small commits; stop at the end of each milestone and report changed files, reasons, and real `lint`, `build`, and `test` outputs.
-
-## Review Focus
-
-1. **Multi-line or >200-char guest address at check-in or guest edit:** Pasting an address containing `\n` / `\r` or 201 characters must be rejected cleanly with an Indonesian validation message rather than breaking CSV exports or receipt layout.
-2. **Legacy guest (`alamat = null`) checking in via Walk-In or Confirmed Reservation:** Must block check-in until a valid address is entered inline, then persist that address onto the `Guest` record so staff do not have to leave `/reservasi`.
-3. **WIB timezone boundary around midnight / UTC offset (`UTC+7`):** Check-in at `2026-11-28T11:30+07:00` (`04:30Z`) must evaluate as `11:30` WIB (2 started hours before `13:00` WIB), never `04:30` UTC.
-4. **Tariff changes after an invoice is issued:** Updating a room-type tariff or hotel setting later must never alter an already-issued invoice's rates, totals, terbilang, or header when re-printed.
-5. **Terbilang edge scales (`1000` = `"Seribu rupiah"`, `11000` = `"Sebelas ribu rupiah"`, `1001000` = `"Satu juta seribu rupiah"`):** `1` thousand is `"Seribu"` at the top thousand group, whereas `1` million is `"Satu juta"`.
+**Specs & Runbooks:** [docs/DECISIONS.md](../../DECISIONS.md) · [docs/RUNBOOK-M2-TEST.md](../../RUNBOOK-M2-TEST.md)
 
 ---
 
-## Milestone M1 — R1 Guest Address (Ships Standalone, Zero DB Migration)
+## Milestone M0 — P0 Security Hotfix (Complete — Commits `6de1dec`, `6aaa24a`)
 
-`Guest.alamat String?` already exists in `prisma/schema.prisma`. M1 requires zero schema changes.
-
-### Task M1.1: Guest Address Validation & Formatting Utility (TDD)
-
-**Files:**
-- Create: `src/lib/guest-validation.ts`
-- Test: `src/lib/__tests__/guest-validation.test.ts`
-
-**Interfaces:**
-- Produces:
-  - `MAX_GUEST_ADDRESS_LENGTH = 200`
-  - `validateGuestAddress(raw: unknown, options?: { required?: boolean }): { valid: true; value: string | null } | { valid: false; error: string }`
-  - `formatGuestAddress(alamat: string | null | undefined): string`
-
-- [x] **Step 1: Write failing tests in `src/lib/__tests__/guest-validation.test.ts`** covering required empty/null rejection, optional empty -> `null`, trimming valid address up to 200 chars, rejecting 201 chars, rejecting `\n`/`\r` newlines, non-string rejection, and `formatGuestAddress` returning `"-"` for null/blank.
-- [x] **Step 2: Run `pnpm run test` and verify RED** (`Cannot find module '../guest-validation'`).
-- [x] **Step 3: Implement `src/lib/guest-validation.ts`** with Indonesian error messages.
-- [x] **Step 4: Run `pnpm run test` and verify GREEN.**
-- [x] **Step 5: Commit** `feat(tamu): add guest address validation and display formatter`.
-
-### Task M1.2: Enforce Guest Address Validation in Guest & Check-In APIs
-
-**Files:**
-- Modify: `src/app/api/tamu/route.ts`
-- Modify: `src/app/api/tamu/[id]/route.ts`
-- Modify: `src/app/api/reservasi/route.ts`
-- Modify: `src/app/api/reservasi/[id]/route.ts`
-
-**Interfaces:**
-- Consumes: `validateGuestAddress` from `src/lib/guest-validation.ts`
-- Produces:
-  - `GET /api/tamu?q=...` also searches `alamat`
-  - `POST /api/tamu` & `PUT /api/tamu/[id]` validate single-line ≤200 chars (`400` on invalid)
-  - `POST /api/reservasi` (when `walkIn: true`, requires valid `guestAlamat` or existing `guest.alamat`, updating `guest.alamat` in transaction if supplied; when `walkIn: false`, validates & updates `guest.alamat` if `guestAlamat` supplied)
-  - `PUT /api/reservasi/[id]` (when `action === 'CHECK_IN'`, requires valid `guestAlamat` or existing `guest.alamat`, updating `guest.alamat` in transaction if supplied)
-  - Redacts guest PII from `AuditLog.keterangan` strings touched in these routes and ensures zero `console` PII logging.
-
-- [x] **Step 1: Update `src/app/api/tamu/route.ts` and `src/app/api/tamu/[id]/route.ts`** to validate `alamat` via `validateGuestAddress` and include `alamat` in search filter.
-- [x] **Step 2: Update `src/app/api/reservasi/route.ts` and `src/app/api/reservasi/[id]/route.ts`** to require a valid address on `walkIn` and `CHECK_IN` and persist inline `guestAlamat` updates.
-- [x] **Step 3: Run `pnpm run test` to confirm no regressions.**
-- [x] **Step 4: Commit** `feat(api): validate guest address and require it on check-in`.
-
-### Task M1.3: Guest Register List/Add/Edit/Detail/Export & Check-In / Print UI
-
-**Files:**
-- Modify: `src/app/(dashboard)/tamu/page.tsx`
-- Modify: `src/app/(dashboard)/reservasi/page.tsx`
-- Modify: `src/app/(dashboard)/folio/page.tsx`
-
-**Interfaces:**
-- Consumes: `formatGuestAddress`, `validateGuestAddress`, `MAX_GUEST_ADDRESS_LENGTH` from `src/lib/guest-validation.ts`
-
-- [x] **Step 1: Update `src/app/(dashboard)/tamu/page.tsx`** to add:
-  - `"Alamat"` column in the guest table (`"-"` for null/empty).
-  - Single-line `"Alamat"` field (`maxLength={200}`) in the Add Guest modal.
-  - `"Edit"` button per guest row (and inside the Detail modal) opening the modal in edit mode (`PUT /api/tamu/[id]`).
-  - `"Alamat"` display (`"-"` when null) in the Guest Detail/History modal.
-  - `"Alamat"` column in `exportApoaCsv` (`"-"` when null).
-- [x] **Step 2: Update `src/app/(dashboard)/reservasi/page.tsx`** to:
-  - Include `alamat` on `Guest` interface and show `formatGuestAddress` in the reservation table & tape-chart detail modal.
-  - Add inline single-line `"Alamat Tamu"` input (`maxLength={200}`, required when `isWalkIn`, pre-filled from `selectedGuest?.alamat`) in Create/Walk-In modal.
-  - Add required `"Alamat Tamu *"` input (`maxLength={200}`, pre-filled from `checkInTarget.guest?.alamat`) in Check-In confirmation modal.
-- [x] **Step 3: Update `src/app/(dashboard)/folio/page.tsx`** to show `"Alamat Tamu: ..."` (`"-"` when null) in the Folio header/print view.
-- [x] **Step 4: Run `pnpm run lint`, `pnpm run test`, and `pnpm run build`.**
-- [x] **Step 5: Commit** `feat(ui): add guest address across tamu register, exports, check-in, and folio print` and **STOP for partner review of M1 + M2 migration approval**.
+- [x] **Task M0.1–M0.4:** Fail-closed `NEXTAUTH_SECRET`, forced seed-password change (`mustChangePassword` JWT claim), server/API `User.aktif` DB check, demo login buttons removed, and `scripts/secure-seed-accounts.ts`.
 
 ---
 
-## Milestone M2 — R2 Rooms, R3 Room-Type Tariffs, R7 Stay Columns & Reconciliation (Requires Migration Approval)
+## Milestone M1 — `R1` Guest Address (Complete — Commits `a647cd2`, `4ebac47`, `ce10133`)
 
-> **STOP GATE BEFORE RUNNING MIGRATION:** Present the exact SQL below to the human partner and wait for backup + explicit approval before running against Supabase/PostgreSQL.
-
-### Proposed Additive SQL Migration (`prisma/migrations/20261128000000_hotel_dinar_m2/migration.sql`)
-
-```sql
--- 1. Additive columns on Property (R4 open-rule defaults & R6 settings)
-ALTER TABLE "Property"
-  ADD COLUMN IF NOT EXISTS "rekeningTransfer" TEXT,
-  ADD COLUMN IF NOT EXISTS "namaPenandatangan" TEXT,
-  ADD COLUMN IF NOT EXISTS "over2RateMode" TEXT NOT NULL DEFAULT 'REPLACEMENT',
-  ADD COLUMN IF NOT EXISTS "maxGuestsPerRoom" INTEGER,
-  ADD COLUMN IF NOT EXISTS "earlyCheckInFeePerHour" DOUBLE PRECISION NOT NULL DEFAULT 10000,
-  ADD COLUMN IF NOT EXISTS "lateCheckOutMode" TEXT NOT NULL DEFAULT 'FLAT_PCT',
-  ADD COLUMN IF NOT EXISTS "lateCheckOutPct" DOUBLE PRECISION NOT NULL DEFAULT 10;
-
--- 2. Room-type level tariff table with effective-from date (R3)
-CREATE TABLE IF NOT EXISTS "RoomTypeTariff" (
-  "id" TEXT NOT NULL,
-  "roomTypeId" TEXT NOT NULL,
-  "tarifDasar" DOUBLE PRECISION NOT NULL,
-  "tarifLebih2Tamu" DOUBLE PRECISION NOT NULL,
-  "berlakuSejak" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  "aktif" BOOLEAN NOT NULL DEFAULT true,
-  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT "RoomTypeTariff_pkey" PRIMARY KEY ("id"),
-  CONSTRAINT "RoomTypeTariff_roomTypeId_fkey"
-    FOREIGN KEY ("roomTypeId") REFERENCES "RoomType"("id") ON DELETE RESTRICT ON UPDATE CASCADE
-);
-CREATE INDEX IF NOT EXISTS "RoomTypeTariff_roomTypeId_berlakuSejak_idx"
-  ON "RoomTypeTariff"("roomTypeId", "berlakuSejak" DESC);
-
--- 3. Additive stay columns on Reservation (R4, R7)
-ALTER TABLE "Reservation"
-  ADD COLUMN IF NOT EXISTS "jumlahTamu" INTEGER,
-  ADD COLUMN IF NOT EXISTS "checkInAt" TIMESTAMP(3),
-  ADD COLUMN IF NOT EXISTS "checkOutAt" TIMESTAMP(3),
-  ADD COLUMN IF NOT EXISTS "metodePembayaran" TEXT,
-  ADD COLUMN IF NOT EXISTS "penyesuaianManual" DOUBLE PRECISION,
-  ADD COLUMN IF NOT EXISTS "catatanPenyesuaian" TEXT,
-  ADD COLUMN IF NOT EXISTS "rateSnapshotJson" TEXT;
-
--- 4. Immutable Invoice & sequential numbering table (R3, R5)
-CREATE TABLE IF NOT EXISTS "Invoice" (
-  "id" TEXT NOT NULL,
-  "nomorInvoice" TEXT NOT NULL,
-  "periodeUrutan" TEXT NOT NULL,
-  "nomorUrut" INTEGER NOT NULL,
-  "tanggalTerbit" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  "reservationId" TEXT NOT NULL,
-  "folioId" TEXT NOT NULL,
-  "snapshotJson" TEXT NOT NULL,
-  "createdById" TEXT,
-  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT "Invoice_pkey" PRIMARY KEY ("id"),
-  CONSTRAINT "Invoice_nomorInvoice_key" UNIQUE ("nomorInvoice"),
-  CONSTRAINT "Invoice_periodeUrutan_nomorUrut_key" UNIQUE ("periodeUrutan", "nomorUrut"),
-  CONSTRAINT "Invoice_reservationId_key" UNIQUE ("reservationId"),
-  CONSTRAINT "Invoice_folioId_key" UNIQUE ("folioId"),
-  CONSTRAINT "Invoice_reservationId_fkey"
-    FOREIGN KEY ("reservationId") REFERENCES "Reservation"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
-  CONSTRAINT "Invoice_folioId_fkey"
-    FOREIGN KEY ("folioId") REFERENCES "Folio"("id") ON DELETE RESTRICT ON UPDATE CASCADE
-);
-```
-
-### Tasks in M2 (executed only after partner go-ahead):
-- **Task M2.1:** Add the additive models/fields to `prisma/schema.prisma`, save `migration.sql`, and apply only after partner confirmation.
-- **Task M2.2:** Create idempotent reconciliation helper `src/lib/dinar-master-data.ts` + update `prisma/seed.ts` (and `POST /api/kamar` reconcile action if needed) to upsert:
-  - RoomTypes & facilities:
-    - `VIP`: `["AC", "TV", "Spring Bed", "Kamar Mandi Dalam"]`, tariff `180000` (≤2) / `220000` (>2)
-    - `Standar`: `["TV", "Kipas Angin", "Kasur Busa", "Kamar Mandi Dalam"]`, tariff `100000` (≤2) / `150000` (>2)
-    - `Ekonomi`: `["Kipas Angin", "Kasur Busa", "Kamar Mandi Dalam"]`, tariff `80000` (≤2) / `110000` (>2)
-  - 21 Rooms reconciled by `nomor` (TEXT, no duplicates, no deletions):
-    - Ekonomi: `'01'`..`'10'`
-    - Standar: `'11'`, `'12A'`, `'12'`, `'14'`, `'15'`, `'16'`, `'17'` (no `'13'`)
-    - VIP: `'18'`, `'19'`, `'20'`, `'21'`
-  - Keep `RatePlan` intact and synced (`UMUM` plan per type); default `TaxConfig` `0%` PBJT / `0%` SC on fresh seed; `Property.jamCheckIn` default `'13:00'`, `jamCheckOut` `'12:00'`.
-- **Task M2.3:** Expose `RoomTypeTariff` history (`berlakuSejak`, `tarifDasar`, `tarifLebih2Tamu`) in `/api/tarif` and `/tarif/page.tsx` while preserving existing `RatePlan` UI.
+- [x] **Task M1.1–M1.3:** Single-line ≤200-char guest address validation, check-in enforcement, and `"Alamat"` across `/tamu`, `/reservasi`, and `/folio`.
 
 ---
 
-## Milestone M3 — R4 Stay Price Calculation (TDD) & Check-In / Check-Out Wiring
+## Milestone M2 — Scope-Trimmed Schema, SQL, Rollback, Key Rotation, `verify-m2.sql` & `B1` Tests (Files Complete — Awaiting Operator Runbook Test)
 
-- **Task M3.1 (TDD):** Implement pure `calculateStayPrice(input: StayPriceInput): StayPriceResult` in `src/lib/stay-pricing.ts` + `src/lib/__tests__/stay-pricing.test.ts`:
-  - Inputs: `roomType`, `baseRate`, `over2Rate`, `guestCount`, `checkInAt`, `checkOutAt` (interpreted in `Asia/Jakarta` WIB), `rules` (`standardCheckInTime = "13:00"`, `standardCheckOutTime = "12:00"`, `over2RateMode = "REPLACEMENT" | "SURCHARGE"`, `maxGuestsPerRoom = null`, `earlyCheckInFeePerHour = 10000`, `lateCheckOutMode = "FLAT_PCT" | "HOURLY_PCT"`, `lateCheckOutPct = 10`), and optional `manualAdjustment` (`{ amount: number; note: string }`, off by default, throws/errors if `amount !== 0` without non-empty `note`).
-  - Verifies all 5 expected results:
-    1. VIP, 2 guests, 1 night, in 13:00, out 12:00 = `180000`
-    2. Standar, 3 guests, 2 nights, in 13:00, out 12:00 = `300000`
-    3. Ekonomi, 2 guests, 1 night, in 11:30, out 12:00 = `100000`
-    4. Standar, 2 guests, 1 night, in 13:00, out 14:00 = `110000`
-    5. VIP, 3 guests, 1 night, in 13:00, out 13:00 = `242000`
-- **Task M3.2:** Wire `calculateStayPrice` + effective-from `RoomTypeTariff` lookup + `jumlahTamu`, WIB `checkInAt`/`checkOutAt` datetime inputs, `metodePembayaran` (`TUNAI` / `TRANSFER_BRI`), manual adjustment + note, and `rateSnapshotJson` into `/api/reservasi`, `/api/reservasi/[id]`, and `/reservasi/page.tsx` (check-in and check-out modals).
+- [x] **Task M2.1 (`A1–A3`, `B3`, `C2d`, `Item 5`):** Updated `prisma/schema.prisma`, `migration.sql`, and `rollback.sql` (`Invoice` & alternative late-checkout modes removed; `Property.setoranRumusMode`/`kasAwalSetoran` & `DailyClose.kasDiharapkan`/`kasFisikHitung`/`selisihKas`/`catatanSetoran` added; `LoginThrottle` + safe `LoginAttemptLog` with `LoginAttemptLog_unknown_no_verbatim_check` added; `ImportMappingTemplate` + `ImportBatch` + nullable `importBatchId` added).
+- [x] **Task M2.2 (`B2`, `Item 4`, `Item 8`):** Delivered fail-closed `src/lib/crypto.ts`, `src/lib/encryption-key-rotation.ts` + `scripts/rotate-encryption-key.ts` (dry-run default, transactional `--apply`, `CONFIRM_DB_HOST` guard), `scripts/verify-m2.sql` (read-only, `CONFIRM_DB_HOST` guard), and updated `scripts/reconcile-rooms-dry-run.ts` (`CONFIRM_DB_HOST` guard).
+- [x] **Task M2.3 (TDD, `A1`, `B1`, `Items 6, 7, 9`):** Trimmed deferred invoice helpers from `src/lib/sequence-number.ts` and proved all `visit-folio` scenarios (`15 & 17 = 160.000`, `VIP 180.000 + Ekonomi 80.000 = 260.000`, odd `100.001` whole-Rupiah rounding, independent room check-out, atomic grouped payment void + `AuditLog`, single-room `10%` late fee hidden in print view without `"Kunci Keuangan"` & shown when unlocked, lazy `Kunjungan`, and exact `M7` batch rollback order preserving matched existing `Guest` rows).
+- [x] **Task M2.4 (M2 safety review):** Added guarded SQL application, HMAC-SHA256 unknown-username hashing, `RESTRICT` on login-attempt users, 90-day login retention, and count/row-number-only ImportBatch summary support.
+- [ ] **STOP GATE:** Partner runs [docs/RUNBOOK-M2-TEST.md](../../RUNBOOK-M2-TEST.md) and accepts M2. Git hygiene is already complete in commit `5ccc5c8`. Do not start M2A as part of this review.
 
----
+## Milestone M2B — Fresh Production Seed (Awaiting Owner Room-Mapping Confirmation)
 
-## Milestone M4 — R5 Invoice ("BUKTI PEMBAYARAN"), Terbilang (TDD), Printing & R6 Settings
-
-- **Task M4.1 (TDD):** Implement `terbilangRupiah(amount: number): string` in `src/lib/terbilang.ts` + `src/lib/__tests__/terbilang.test.ts` verifying all 6 required cases:
-  - `80000` → `"Delapan puluh ribu rupiah"`
-  - `110000` → `"Seratus sepuluh ribu rupiah"`
-  - `100000` → `"Seratus ribu rupiah"`
-  - `1000` → `"Seribu rupiah"`
-  - `242000` → `"Dua ratus empat puluh dua ribu rupiah"`
-  - `1000000` → `"Satu juta rupiah"`
-- **Task M4.2 (TDD):** Implement sequential invoice number formatter & period parser in `src/lib/invoice-number.ts` + `src/lib/__tests__/invoice-number.test.ts` (format `BP/YYYYMM/0001`).
-- **Task M4.3:** Extend R6 Settings in `/api/properti` and `/properti/page.tsx` for editable hotel name, address, phone, transfer bank account text (`rekeningTransfer`), check-in/out times, open-rule surcharge parameters, max guests per room, and invoice signer name (`namaPenandatangan`).
-- **Task M4.4:** Build idempotent Invoice endpoint (`GET/POST /api/folio/[id]/invoice`) storing immutable `snapshotJson`, plus `"BUKTI PEMBAYARAN"` view/component in exact paper-receipt order, 2-copy print stylesheet (`Lembar Tamu` & `Lembar Arsip`) in `globals.css`, `print:hidden` chrome in `DashboardShell.tsx`, and PDF print/save support without mutating stored data on re-print.
+- [x] **Task M2B.1:** Added scratch-only guarded room fixture for the legacy data-script rehearsal; it creates the corrected 21-room mapping and three target room types outside `prisma/migrations`.
+- [x] **Task M2B.2:** Added the dry-run-default, host-guarded production seed workflow and guarded rollback for property settings, zero tax, room types/facilities, 21 rooms, initial tariffs, and trimmed expense categories. It creates no users or demo rows and requires explicit `-ConfirmRoomMapping` for apply.
+- [x] **Task M2B.3:** Added separate one-time admin account creation with a random password and `mustChangePassword`.
+- [ ] **STOP GATE:** Do not apply the production seed until the owner confirms the room mapping and facilities. Complete the fresh-build rehearsal, then stop; do not start M2A.
 
 ---
 
-## Milestone M5 — Cleanup, Docs & Indonesian Staff Change List
+## Milestone M2A — `R8` Single Role, DB Login Throttling, Expense Approval Simplification & `"Kunci Keuangan"` (`B3`, `B5`, `C1–C2`, `Items 3, 5, 6`)
 
-- **Task M5.1:** Update `README.md`, create `CHANGELOG.md`, and create `PERUBAHAN-UNTUK-STAF.md` (short Indonesian guide for Hotel Din.Ar staff).
-- **Task M5.2:** Full verification suite (`pnpm run lint`, `pnpm run test`, `pnpm run build`), audit diff scope & PII rules, and final branch review.
+- [ ] **Task M2A.1 (TDD, `B5`, `C1`):** Central `src/lib/permissions.ts` mapping all legacy `User.role` values in **one place only** to the single working role (`can()` default `DENY`; new users receive working role), plus `FinancialSecurityConfig` verifier, global lockout, 15-min `FinancialUnlockSession` validator, and session revocation on key change/reset, user deactivation, and logout.
+- [ ] **Task M2A.2 (TDD, `B3`, `Item 5`):** Database-backed progressive login throttling (`LoginThrottle` per-IP via platform header `x-vercel-forwarded-for` / `cf-connecting-ip` & per-username; never raw `x-forwarded-for`), safe `LoginAttemptLog` (`matchedUsername` when `userId` exists; `unknownUsernameHash` + `unknownUsernameLen` when unknown — never verbatim), and developer unlock script `scripts/reset-login-throttle.ts`.
+- [ ] **Task M2A.3 (`B5`, `C2`, `Items 3 & 6`):**
+  - Remove all role selectors/badges/labels from UI; route `/` to `/reservasi` (zero financial widgets).
+  - **Expense approval (`Item 3`):** Record new expenses immediately as `statusApproval = 'APPROVED'` (`approvedById = user.id`) in `POST /api/pengeluaran` (preserving `statusApproval` column, existing data, and `AuditLog`), while keeping `GET /api/pengeluaran` (list/totals) and `PUT /api/pengeluaran/[id]` (resolving any legacy `PENDING` row) gated behind `"Kunci Keuangan"`.
+  - Add `scripts/set-kunci-keuangan.ts`, `scripts/reset-kunci-keuangan.ts`, and `/api/financial-key`.
+  - **Field-level stripping when locked (`C2`, `Item 6`):** Strip `DailyClose` financial & setoran fields (`pendapatan*`, `laba*`, `totalBiaya`, `biaya*`, `komisiOta`, `posisiKas`, `kasDiharapkan`, `kasFisikHitung`, `selisihKas`, `catatanSetoran`), `Reservation.lateCheckOutWaived*`, and Visit Receipt Print View late-fee lines whenever `"Kunci Keuangan"` is not unlocked.
+- [ ] **Task M2A.4 (TDD Matrix & `git grep` Gate):** Automated permission matrix tests covering every route/API × unlock/revocation states — **explicitly asserting absence of `DailyClose.kasDiharapkan / kasFisikHitung / selisihKas / catatanSetoran`, `Reservation.lateCheckOutWaived*`, and print-view late-fee lines when locked** — plus `git grep` check that legacy role names appear only in `src/lib/permissions.ts` and tests. Stop & report.
+
+---
+
+## Milestone M3 — `R4` Stay Price Pure Function, Arrival/Payment Date Rules & Check-In/Out Wiring (`A2`, `B4`, `Item 9`)
+
+- [ ] **Task M3.1 (TDD, `A2`, `D7`, `Item 9`):** Pure whole-Rupiah `calculateStayPrice` in `src/lib/stay-pricing.ts` (`earlyCheckInFeePerHour = 0`, flat `10%` late check-out once after `12:00` WIB, `over2RateMode`, `childrenCountTowardOver2`), proving all 5 expected totals (`180000`, `300000`, `80000`, `110000`, `242000`).
+- [ ] **Task M3.2 (`B4`, `D3`, `D4`):** Wire `RoomTypeTariff` UI/API, single/multi-room `Kunjungan` check-in + `BUKU_TAMU` assignment/override (`AuditLog`), grouped payment allocation + atomic grouped void, `PENYESUAIAN` charges, hide out-of-scope PMS views, and allow staff to set actual arrival datetime & payment date (`default = now()`) **bounded to the open WIB business day** with `AuditLog` (`dataBefore`/`dataAfter`).
+- [ ] **Task M3.3 (`A1`, `A2`, `Item 6`):** Check-out flat `10%` late fee prompt: **CHARGE** (`FolioCharge` + `Payment #2`) or **WAIVE** (reason + `AuditLog` + `Reservation.lateCheckOutWaived*`). Stop & report.
+
+---
+
+## Milestone M4 — `R6` Settings, Terbilang (TDD) & Visit Receipt Print View (`A1`, `A2`, `Item 6`)
+
+- [ ] **Task M4.1 (TDD):** `terbilangRupiah` proving all 6 required cases (`80000`, `110000`, `100000`, `1000`, `242000`, `1000000`).
+- [ ] **Task M4.2 (`A2`, `A3`):** Key-gated `/properti` settings UI/API (hotel profile, bank text, `13:00`/`12:00` WIB, `cutOffHariBisnis`, `lateCheckOutPct = 10`, `over2RateMode`, `namaPenandatangan`, `nomorBukuTamu` settings, `setoranRumusMode`, `kasAwalSetoran`).
+- [ ] **Task M4.3 (`A1`, `B1`, `Item 6`):** Visit Receipt Print View (hotel header, `Buku Tamu No.`, guest + address, room(s), WIB check-in/out, stay charges, total, `Terbilang Rp.`, payment method; late-fee lines hidden without `"Kunci Keuangan"` and shown when unlocked). Stop & report.
+
+---
+
+## Milestone M5 — `R7` WIB Cash, `"Setoran & Selisih Kas"`, Monthly Report & Export (`A3`, `C1`, `Item 1`)
+
+- [ ] **Task M5.0 (STOP GATE — `Item 1` Spreadsheet Writer Comparison):** Before writing any `.xlsx` code, present the 3-way comparison (`Option a` pinned maintained library + real `npm audit` + official GHSA/NVD links vs `Option b` CSV UTF-8 `id-ID` locale vs `Option c` honest custom LOC/maintenance estimate) and wait for partner choice.
+- [ ] **Task M5.1 (TDD, `A3`, `D6`, `Item 9`):** WIB `cutOffHariBisnis` boundaries (`28/10 04:00, 05:00, 07:15` WIB -> `28/10`; `27/10 23:10` WIB -> `27/10`; DoD cash test `180.000` & `270.000`), immutable `LEGACY_UTC_V1` vs `WIB_CASH_V2`, and `"Setoran & Selisih Kas"` calculator.
+- [ ] **Task M5.2 (`A3`, `A4`, `Item 6`):** Update `/tutup-hari` (counted cash entry; `kasDiharapkan`/`selisihKas`/`labaKas` locked behind `"Kunci Keuangan"` + `AuditLog`) and locked Monthly Cash Report in `/laporan` (PNG/PDF export, zero guest PII).
+- [ ] **Task M5.3 (TDD, `C1`):** Formula-injection sanitizer (`=`, `+`, `-`, `@`, `\t`, `\r`) applied to **all** CSV/Excel exports + approved Monthly (Must) & Daily (Should) Excel export (`403` when locked, zero PII, `AuditLog` `EXPORT`). Stop & report.
+
+---
+
+## Milestone M6 — Cleanup, Docs & Indonesian Staff Change List
+
+- [ ] **Task M6.1–M6.2:** `README.md`, `CHANGELOG.md`, `PERUBAHAN-UNTUK-STAF.md` (Bahasa Indonesia), and full verification. Stop & report.
+
+---
+
+## Milestone M7 — `R9` Legacy Excel Book Import Wizard, Reconciliation & Batch Rollback (`C2`, `Items 1 & 7`)
+
+- [ ] **Task M7.0 (STOP GATE — `Item 1` Spreadsheet Reader Confirmation):** Confirm approved reader (`Option a` pinned library vs `Option b` CSV UTF-8 workflow) with strict size/entry/ratio limits, macro & external-link rejection, and parse timeout.
+- [ ] **Task M7.1 (TDD, `C2b`, `C2f`):** Configurable WIB date/Indonesian-month/amount/multi-room parser (cached values only, never logs cell contents, masks IDs in preview, routes ambiguous rows to `"Perlu Ditinjau"`).
+- [x] **M7 privacy rule (TDD):** `ImportBatch.summaryJson` and every review list contain row numbers and counts only; never persist or display source cell contents. Focused test covers the count/row-only summary shape.
+- [ ] **Task M7.2 (TDD, `C2c–C2e`, `Item 7`):** Transactional importer (`Guest` — **never setting `importBatchId` on matched existing guests**; `Kunjungan`, `Reservation`, `Folio`, `FolioCharge`, `Payment` on payment date; duplicate skip; pre/post-commit reconciliation `diff = 0`; `AuditLog` `IMPORT`) + conditional batch rollback executing exact delete order `FolioCharge -> Payment -> Folio -> Reservation -> Kunjungan -> Guest`.
+- [ ] **Task M7.3 (`C2a`, `C2g`):** Key-gated `/impor-excel` wizard (`Upload -> Sheet/Header -> Map/Template -> Preview/Reconcile -> Commit`) + full synthetic test suite (`27/10 = 180.000`, `28/10 = 320.000`, duplicate skip, bad date review, `"=cmd"` neutralized, `403` locked, rollback allowed/blocked/existing-guest preserved, `5,000`-row perf). Stop & report before Go-Live Checklist.

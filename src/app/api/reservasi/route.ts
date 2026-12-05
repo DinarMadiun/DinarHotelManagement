@@ -1,10 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
-import { createAuditLog } from '@/lib/audit'
-import { hitungJumlahMalam } from '@/lib/format'
+import { createAuditLogInTransaction } from '@/lib/audit'
+import { requireSameOrigin } from '@/lib/csrf'
+import { encryptText } from '@/lib/crypto'
+import {
+  projectReservationResponse,
+  projectRoomResponse,
+} from '@/lib/financial-fields'
+import {
+  FINANCIAL_UNLOCK_COOKIE,
+  isFinancialUnlocked,
+} from '@/lib/financial-unlock'
+import { hitungJumlahMalam, parseDateOnlyWib } from '@/lib/format'
 import { validateGuestAddress } from '@/lib/guest-validation'
 import { calculateTaxAndService } from '@/lib/calculations'
+import {
+  assignVisitBukuTamuNumberInTransaction,
+} from '@/lib/sequence-number'
 import {
   HttpError,
   computeReservationTotals,
@@ -14,12 +27,33 @@ import {
   maskGuestIdentity,
   recalculateFolio,
 } from '@/lib/reservasi-folio'
+import { calculateReservationRoomPrices, discountForStayNight } from '@/lib/reservation-pricing'
+import {
+  DISCOUNT_FINANCIAL_KEY_MESSAGE,
+  isDiscountAboveFreeLimit,
+} from '@/lib/policy'
+import {
+  hasTariffOverride,
+  validateNominalDiscount,
+} from '@/lib/reservation-input'
+
+function parseReservationDate(value: unknown): Date {
+  if (typeof value !== 'string') return new Date(Number.NaN)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return parseDateOnlyWib(value) ?? new Date(Number.NaN)
+  }
+  return new Date(value)
+}
 
 export async function GET(request: NextRequest) {
   const auth = await authorizeApi('reservasi.read')
   if (auth.error) return auth.error
 
   try {
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
     const { searchParams } = new URL(request.url)
     const checkAvailability = searchParams.get('checkAvailability')
 
@@ -34,8 +68,8 @@ export async function GET(request: NextRequest) {
         )
       }
 
-      const checkInDate = new Date(checkInParam)
-      const checkOutDate = new Date(checkOutParam)
+      const checkInDate = parseReservationDate(checkInParam)
+      const checkOutDate = parseReservationDate(checkOutParam)
 
       if (
         Number.isNaN(checkInDate.getTime()) ||
@@ -64,7 +98,7 @@ export async function GET(request: NextRequest) {
         orderBy: { nomor: 'asc' },
       })
 
-      return NextResponse.json({ rooms })
+      return NextResponse.json(projectRoomResponse({ rooms }, unlocked))
     }
 
     const status = searchParams.get('status')
@@ -111,27 +145,36 @@ export async function GET(request: NextRequest) {
       guest: maskGuestIdentity(res.guest),
     }))
 
-    return NextResponse.json({ reservations: sanitized })
+    return NextResponse.json(
+      projectReservationResponse({ reservations: sanitized }, unlocked)
+    )
   } catch (err) {
     return handleApiError(err, 'GET /api/reservasi')
   }
 }
 
 export async function POST(request: NextRequest) {
+  const csrfError = requireSameOrigin(request)
+  if (csrfError) return csrfError
+
   const auth = await authorizeApi('reservasi.write')
   if (auth.error) return auth.error
 
   try {
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
     const body = await request.json()
     const {
       guestId,
+      guestData,
       roomId,
-      ratePlanId,
+      roomIds,
       tanggalCheckIn,
       tanggalCheckOut,
       jumlahDewasa = 1,
       jumlahAnak = 0,
-      tarifPerMalam: tarifOverride,
       sumberBooking = 'WALK_IN',
       namaOta,
       komisiOtaPct,
@@ -142,23 +185,81 @@ export async function POST(request: NextRequest) {
       approvedBy,
       extraBed = false,
       biayaExtraBed,
-      earlyCheckIn = false,
-      lateCheckOut = false,
       biayaTambahan = 0,
       catatan,
       walkIn = false,
       guestAlamat,
     } = body
 
-    if (!guestId || !tanggalCheckIn || !tanggalCheckOut) {
+    if (hasTariffOverride(body)) {
+      return NextResponse.json({ error: 'Override tarif per malam tidak diperbolehkan' }, { status: 400 })
+    }
+
+    const selectedGuestId = typeof guestId === 'string' ? guestId.trim() : ''
+    const inlineGuest =
+      typeof guestData === 'object' && guestData !== null && !Array.isArray(guestData)
+        ? (guestData as Record<string, unknown>)
+        : null
+    if (Boolean(selectedGuestId) === Boolean(inlineGuest)) {
       return NextResponse.json(
-        { error: 'guestId, tanggalCheckIn, dan tanggalCheckOut wajib diisi' },
+        { error: 'Pilih tamu lama atau isi data tamu baru.' },
         { status: 400 }
       )
     }
 
-    const ci = new Date(tanggalCheckIn)
-    const co = new Date(tanggalCheckOut)
+    if (!tanggalCheckIn || !tanggalCheckOut) {
+      return NextResponse.json(
+        { error: 'Tanggal check-in dan check-out wajib diisi' },
+        { status: 400 }
+      )
+    }
+
+    let newGuestInput: {
+      nama: string
+      alamat: string
+      telepon: string | null
+      kewarganegaraan: string
+      jenisIdentitas: string | null
+      encryptedIdentitas: string | null
+      tamuLangganan: boolean
+    } | null = null
+    if (inlineGuest) {
+      const nama = typeof inlineGuest.nama === 'string' ? inlineGuest.nama.trim() : ''
+      if (!nama) {
+        return NextResponse.json({ error: 'Nama tamu wajib diisi' }, { status: 400 })
+      }
+      if (
+        (inlineGuest.telepon !== undefined && inlineGuest.telepon !== null && typeof inlineGuest.telepon !== 'string') ||
+        (inlineGuest.kewarganegaraan !== undefined && typeof inlineGuest.kewarganegaraan !== 'string') ||
+        (inlineGuest.jenisIdentitas !== undefined && inlineGuest.jenisIdentitas !== null && typeof inlineGuest.jenisIdentitas !== 'string') ||
+        (inlineGuest.nomorIdentitas !== undefined && inlineGuest.nomorIdentitas !== null && typeof inlineGuest.nomorIdentitas !== 'string')
+      ) {
+        return NextResponse.json({ error: 'Data tamu tidak valid' }, { status: 400 })
+      }
+      const addressCheck = validateGuestAddress(inlineGuest.alamat, { required: true })
+      if (!addressCheck.valid) {
+        return NextResponse.json({ error: addressCheck.error }, { status: 400 })
+      }
+
+      const identityNumber =
+        typeof inlineGuest.nomorIdentitas === 'string' ? inlineGuest.nomorIdentitas.trim() : ''
+      newGuestInput = {
+        nama,
+        alamat: addressCheck.value ?? '',
+        telepon: typeof inlineGuest.telepon === 'string' ? inlineGuest.telepon.trim() || null : null,
+        kewarganegaraan:
+          typeof inlineGuest.kewarganegaraan === 'string' && inlineGuest.kewarganegaraan.trim()
+            ? inlineGuest.kewarganegaraan.trim()
+            : 'Indonesia',
+        jenisIdentitas:
+          typeof inlineGuest.jenisIdentitas === 'string' ? inlineGuest.jenisIdentitas.trim() || null : null,
+        encryptedIdentitas: identityNumber ? encryptText(identityNumber) : null,
+        tamuLangganan: inlineGuest.tamuLangganan === true,
+      }
+    }
+
+    const ci = parseReservationDate(tanggalCheckIn)
+    const co = parseReservationDate(tanggalCheckOut)
     if (Number.isNaN(ci.getTime()) || Number.isNaN(co.getTime())) {
       return NextResponse.json(
         { error: 'Format tanggal check-in atau check-out tidak valid' },
@@ -174,68 +275,59 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const guest = await prisma.guest.findUnique({ where: { id: guestId } })
-    if (!guest) {
-      return NextResponse.json({ error: 'Data tamu tidak ditemukan' }, { status: 404 })
-    }
-
-    const candidateAddress = guestAlamat !== undefined ? guestAlamat : guest.alamat
-    const addressCheck = validateGuestAddress(candidateAddress, { required: Boolean(walkIn) })
-    if (!addressCheck.valid) {
-      return NextResponse.json({ error: addressCheck.error }, { status: 400 })
-    }
-
-    if (walkIn && !roomId) {
-      return NextResponse.json(
-        { error: 'Kamar wajib dipilih untuk reservasi walk-in' },
-        { status: 400 }
+    const selectedRoomIds = Array.from(
+      new Set(
+        [
+          ...(Array.isArray(roomIds) ? roomIds : []),
+          ...(typeof roomId === 'string' && roomId ? [roomId] : []),
+        ]
+          .filter((value): value is string => typeof value === 'string')
+          .map((value) => value.trim())
+          .filter(Boolean)
       )
-    }
-
-    let ratePlan = null
-    if (ratePlanId) {
-      ratePlan = await prisma.ratePlan.findUnique({ where: { id: ratePlanId } })
-      if (!ratePlan) {
-        return NextResponse.json({ error: 'Rate plan tidak ditemukan' }, { status: 404 })
-      }
-    }
-
-    const hasOverride =
-      tarifOverride !== undefined && tarifOverride !== null && tarifOverride !== ''
-    const tarifPerMalam = hasOverride ? Number(tarifOverride) : ratePlan?.tarifDasar
-
-    if (tarifPerMalam === undefined || Number.isNaN(tarifPerMalam) || tarifPerMalam < 0) {
-      return NextResponse.json(
-        { error: 'Tarif per malam atau rate plan wajib diisi dengan benar' },
-        { status: 400 }
-      )
-    }
-
-    const pctDiscount = diskonPct ? Number(diskonPct) : 0
-    const nomDiscount = diskonNominal ? Number(diskonNominal) : 0
-    if ((pctDiscount > 0 || nomDiscount > 0) && (!alasanDiskon || !String(alasanDiskon).trim())) {
-      return NextResponse.json(
-        { error: 'Alasan diskon wajib diisi jika memberikan diskon' },
-        { status: 400 }
-      )
-    }
-
-    const taxConfig = await getActiveTaxConfig(prisma)
-    const { baseTotal, totalDiskon, taxResult } = computeReservationTotals(
-      {
-        tarifPerMalam,
-        jumlahMalam,
-        diskonPct: pctDiscount || null,
-        diskonNominal: nomDiscount || null,
-        extraBed: Boolean(extraBed),
-        biayaExtraBed: biayaExtraBed ? Number(biayaExtraBed) : null,
-        biayaTambahan: biayaTambahan ? Number(biayaTambahan) : 0,
-      },
-      taxConfig
     )
+    if (selectedRoomIds.length === 0) {
+      return NextResponse.json(
+        { error: 'Pilih setidaknya satu kamar untuk menghitung tarif reservasi' },
+        { status: 400 }
+      )
+    }
+    const adults = Number(jumlahDewasa)
+    const children = Number(jumlahAnak)
+    if (!Number.isSafeInteger(adults) || adults < 1 || !Number.isSafeInteger(children) || children < 0) {
+      return NextResponse.json(
+        { error: 'Jumlah tamu harus berupa bilangan bulat yang valid' },
+        { status: 400 }
+      )
+    }
 
-    const kodeBooking = generateReferenceCode('RES')
-    const nomorFolio = generateReferenceCode('FOL')
+    const pctDiscount = diskonPct === undefined || diskonPct === '' ? 0 : Number(diskonPct)
+    if (!Number.isFinite(pctDiscount) || pctDiscount < 0 || pctDiscount > 100) {
+      return NextResponse.json({ error: 'Persentase diskon tidak valid; gunakan nominal Rupiah' }, { status: 400 })
+    }
+    if (pctDiscount > 0) {
+      return NextResponse.json({ error: 'Diskon persen tidak didukung; gunakan nominal Rupiah' }, { status: 400 })
+    }
+    const discountValidation = validateNominalDiscount(diskonNominal, alasanDiskon)
+    if (!discountValidation.valid) {
+      return NextResponse.json({ error: discountValidation.message }, { status: 400 })
+    }
+    const nomDiscount = discountValidation.amount
+    const discountReason = discountValidation.reason
+
+    const commissionPct = komisiOtaPct === undefined || komisiOtaPct === '' ? 0 : Number(komisiOtaPct)
+    if (!Number.isFinite(commissionPct) || commissionPct < 0 || commissionPct > 100) {
+      return NextResponse.json({ error: 'Persentase komisi OTA harus antara 0 dan 100' }, { status: 400 })
+    }
+    const numericExtraBed = biayaExtraBed === undefined || biayaExtraBed === '' ? null : Number(biayaExtraBed)
+    const numericExtra = biayaTambahan === undefined || biayaTambahan === '' ? 0 : Number(biayaTambahan)
+    if (
+      (numericExtraBed !== null && (!Number.isFinite(numericExtraBed) || numericExtraBed < 0)) ||
+      !Number.isFinite(numericExtra) ||
+      numericExtra < 0
+    ) {
+      return NextResponse.json({ error: 'Biaya tambahan tidak valid' }, { status: 400 })
+    }
     const finalStatus = walkIn
       ? 'CHECKED_IN'
       : requestedStatus === 'TENTATIVE'
@@ -243,134 +335,313 @@ export async function POST(request: NextRequest) {
         : 'CONFIRMED'
 
     const result = await prisma.$transaction(async (tx) => {
-      if (
-        guestAlamat !== undefined &&
-        addressCheck.value !== guest.alamat &&
-        (walkIn || addressCheck.value !== null)
-      ) {
-        await tx.guest.update({
-          where: { id: guestId },
-          data: { alamat: addressCheck.value },
+      let guest: Awaited<ReturnType<typeof tx.guest.create>>
+      if (newGuestInput) {
+        guest = await tx.guest.create({
+          data: {
+            nama: newGuestInput.nama,
+            alamat: newGuestInput.alamat,
+            telepon: newGuestInput.telepon,
+            kewarganegaraan: newGuestInput.kewarganegaraan,
+            jenisIdentitas: newGuestInput.jenisIdentitas,
+            nomorIdentitas: newGuestInput.encryptedIdentitas,
+            tamuLangganan: newGuestInput.tamuLangganan,
+          },
         })
+        await createAuditLogInTransaction(tx, {
+          userId: auth.user.id,
+          aksi: 'CREATE',
+          entitas: 'Guest',
+          entitasId: guest.id,
+          dataAfter: {
+            nama: guest.nama,
+            telepon: guest.telepon,
+            kewarganegaraan: guest.kewarganegaraan,
+            alamat: guest.alamat,
+            tamuLangganan: guest.tamuLangganan,
+          },
+          keterangan: `Mencatat tamu kunjungan: ${guest.nama}`,
+        })
+      } else {
+        const existingGuest = await tx.guest.findUnique({ where: { id: selectedGuestId } })
+        if (!existingGuest) throw new HttpError('Data tamu tidak ditemukan', 404)
+
+        const candidateAddress = guestAlamat !== undefined ? guestAlamat : existingGuest.alamat
+        const addressCheck = validateGuestAddress(candidateAddress, { required: true })
+        if (!addressCheck.valid) throw new HttpError(addressCheck.error, 400)
+        guest = existingGuest
+        if (addressCheck.value !== existingGuest.alamat) {
+          guest = await tx.guest.update({
+            where: { id: selectedGuestId },
+            data: { alamat: addressCheck.value },
+          })
+          await createAuditLogInTransaction(tx, {
+            userId: auth.user.id,
+            aksi: 'UPDATE',
+            entitas: 'Guest',
+            entitasId: guest.id,
+            dataBefore: { alamat: existingGuest.alamat },
+            dataAfter: { alamat: guest.alamat },
+            keterangan: `Memperbarui alamat tamu: ${guest.nama}`,
+          })
+        }
       }
 
-      let assignedRoom = null
-      if (roomId) {
-        assignedRoom = await tx.room.findUnique({ where: { id: roomId } })
-        if (!assignedRoom || !assignedRoom.aktif) {
-          throw new HttpError('Kamar tidak ditemukan atau tidak aktif', 404)
+      const property = await tx.property.findFirst({
+        select: {
+          over2RateMode: true,
+          childrenCountTowardOver2: true,
+          bukuTamuResetPeriod: true,
+          bukuTamuStartingNumber: true,
+        },
+      })
+      const visit = await tx.kunjungan.create({
+        data: {
+          guestId: guest.id,
+          createdById: auth.user.id,
+        },
+      })
+      const actualCheckIn = walkIn ? new Date() : null
+      const bukuTamu = await assignVisitBukuTamuNumberInTransaction(tx, {
+        kunjunganId: visit.id,
+        checkInAt: actualCheckIn ?? ci,
+        resetPeriod:
+          property?.bukuTamuResetPeriod === 'MONTHLY' ||
+          property?.bukuTamuResetPeriod === 'NEVER'
+            ? property.bukuTamuResetPeriod
+            : 'YEARLY',
+        startingNumber: property?.bukuTamuStartingNumber ?? 1,
+      })
+
+      const rooms = selectedRoomIds.length
+        ? await tx.room.findMany({
+            where: { id: { in: selectedRoomIds } },
+            include: { roomType: true },
+          })
+        : []
+      if (rooms.length !== selectedRoomIds.length) {
+        throw new HttpError('Satu atau lebih kamar tidak ditemukan', 404)
+      }
+      rooms.sort((a, b) => a.nomor.localeCompare(b.nomor, 'id-ID', { numeric: true }))
+
+      for (const room of rooms) {
+        if (!room.aktif) throw new HttpError(`Kamar ${room.nomor} tidak aktif`, 404)
+        if (room.status === 'OUT_OF_ORDER') {
+          throw new HttpError(`Kamar ${room.nomor} sedang Out of Order`, 400)
         }
-        if (assignedRoom.status === 'OUT_OF_ORDER') {
-          throw new HttpError('Kamar sedang Out of Order dan tidak dapat dipesan', 400)
+        if (walkIn && room.status === 'TERISI') {
+          throw new HttpError(`Kamar ${room.nomor} sedang terisi`, 409)
         }
-        if (walkIn && assignedRoom.status === 'TERISI') {
-          throw new HttpError('Kamar sedang terisi', 409)
-        }
-        const conflict = await findRoomConflict(tx, roomId, ci, co)
+        const conflict = await findRoomConflict(tx, room.id, ci, co)
         if (conflict) {
           throw new HttpError(
-            `Kamar sudah memiliki reservasi bentrok (${conflict.kodeBooking})`,
+            `Kamar ${room.nomor} sudah memiliki reservasi bentrok (${conflict.kodeBooking})`,
             409
           )
         }
       }
 
-      const reservation = await tx.reservation.create({
-        data: {
-          kodeBooking,
-          guestId,
-          roomId: roomId || null,
-          ratePlanId: ratePlanId || null,
-          tanggalCheckIn: ci,
-          tanggalCheckOut: co,
-          jumlahMalam,
-          jumlahDewasa: Number(jumlahDewasa) || 1,
-          jumlahAnak: Number(jumlahAnak) || 0,
-          tarifPerMalam,
-          totalTarif: taxResult.subtotal,
-          totalPajak: taxResult.pajak,
-          totalServiceCharge: taxResult.serviceCharge,
-          totalKeseluruhan: taxResult.total,
-          sumberBooking,
-          namaOta: namaOta || null,
-          komisiOtaPct: komisiOtaPct ? Number(komisiOtaPct) : null,
-          status: finalStatus,
-          diskonPct: pctDiscount || null,
-          diskonNominal: nomDiscount || null,
-          alasanDiskon: alasanDiskon ? String(alasanDiskon).trim() : null,
-          approvedBy: approvedBy || null,
-          extraBed: Boolean(extraBed),
-          biayaExtraBed: biayaExtraBed ? Number(biayaExtraBed) : null,
-          earlyCheckIn: Boolean(earlyCheckIn),
-          lateCheckOut: Boolean(lateCheckOut),
-          biayaTambahan: biayaTambahan ? Number(biayaTambahan) : 0,
-          catatan: catatan || null,
-          actualCheckIn: walkIn ? new Date() : null,
-          createdById: auth.user.id,
+      const tariffs = await tx.roomTypeTariff.findMany({
+        where: {
+          roomTypeId: { in: rooms.map((room) => room.roomTypeId) },
+          berlakuSejak: { lte: ci },
         },
-        include: {
-          guest: true,
-          room: { include: { roomType: true } },
-          ratePlan: true,
-        },
+        orderBy: { berlakuSejak: 'desc' },
       })
+      const latestTariffByRoomType = new Map<string, (typeof tariffs)[number]>()
+      for (const tariff of tariffs) {
+        if (!latestTariffByRoomType.has(tariff.roomTypeId)) {
+          latestTariffByRoomType.set(tariff.roomTypeId, tariff)
+        }
+      }
 
-      let folio = await tx.folio.create({
-        data: {
-          nomorFolio,
-          reservationId: reservation.id,
-          status: 'OPEN',
-        },
-      })
-
-      if (walkIn && assignedRoom) {
-        await tx.room.update({
-          where: { id: assignedRoom.id },
-          data: { status: 'TERISI' },
+      let pricing
+      try {
+        pricing = calculateReservationRoomPrices({
+          rooms: rooms.map((room) => ({
+            id: room.id,
+            nomor: room.nomor,
+            roomTypeId: room.roomTypeId,
+            roomTypeNama: room.roomType.nama,
+            tariff: latestTariffByRoomType.get(room.roomTypeId) ?? null,
+          })),
+          nights: jumlahMalam,
+          adults,
+          children,
+          discount: nomDiscount,
+          over2RateMode: property?.over2RateMode === 'SURCHARGE' ? 'SURCHARGE' : 'REPLACEMENT',
+          childrenCountTowardOver2: property?.childrenCountTowardOver2 ?? true,
         })
+      } catch (error) {
+        if (error instanceof Error) throw new HttpError(error.message, 400)
+        throw error
+      }
+      if (isDiscountAboveFreeLimit(pricing.discount, pricing.subtotal) && !unlocked) {
+        throw new HttpError(DISCOUNT_FINANCIAL_KEY_MESSAGE, 403)
+      }
 
-        const perNightBase = Math.round(Math.max(0, baseTotal - totalDiskon) / jumlahMalam)
-        const firstNightTax = calculateTaxAndService({
-          baseAmount: perNightBase,
-          pajakDaerahPct: taxConfig.pajakDaerahPct,
-          serviceChargePct: taxConfig.serviceChargePct,
-          modeHarga: taxConfig.modeHarga,
-        })
+      const taxConfig = await getActiveTaxConfig(tx)
+      const created: Array<{
+        reservation: Awaited<ReturnType<typeof tx.reservation.create>>
+        folio: Awaited<ReturnType<typeof tx.folio.create>>
+        baseTotal: number
+        totalDiskon: number
+        subtotal: number
+      }> = []
 
-        await tx.folioCharge.create({
+      for (const [index, assignedRoom] of rooms.entries()) {
+        const roomPrice = pricing.rooms[index]
+
+        const { baseTotal, totalDiskon, taxResult } = computeReservationTotals(
+          {
+            tarifPerMalam: roomPrice.ratePerNight,
+            jumlahMalam,
+            diskonNominal: roomPrice.discount || null,
+            extraBed: Boolean(extraBed),
+            biayaExtraBed: numericExtraBed,
+            biayaTambahan: numericExtra,
+          },
+          taxConfig
+        )
+        const reservation = await tx.reservation.create({
           data: {
-            folioId: folio.id,
-            tanggal: new Date(),
-            kategori: 'KAMAR',
-            deskripsi: `Biaya Kamar Malam 1 - Kamar ${assignedRoom.nomor}`,
-            nominal: firstNightTax.subtotal,
-            pajak: firstNightTax.pajak,
-            serviceCharge: firstNightTax.serviceCharge,
-            total: firstNightTax.total,
+            kodeBooking: generateReferenceCode('RES'),
+            kunjunganId: visit.id,
+            guestId: guest.id,
+            roomId: assignedRoom.id,
+            ratePlanId: null,
+            tanggalCheckIn: ci,
+            tanggalCheckOut: co,
+            jumlahMalam,
+            jumlahDewasa: adults,
+            jumlahAnak: children,
+            tarifPerMalam: roomPrice.ratePerNight,
+            totalTarif: Math.round(taxResult.subtotal),
+            totalPajak: Math.round(taxResult.pajak),
+            totalServiceCharge: Math.round(taxResult.serviceCharge),
+            totalKeseluruhan: Math.round(taxResult.total),
+            sumberBooking,
+            namaOta: namaOta || null,
+            komisiOtaPct: commissionPct || null,
+            status: finalStatus,
+            diskonPct: null,
+            diskonNominal: roomPrice.discount || null,
+            alasanDiskon: roomPrice.discount > 0 ? discountReason : null,
+            approvedBy: approvedBy || null,
+            extraBed: Boolean(extraBed),
+            biayaExtraBed: numericExtraBed === null ? null : Math.round(numericExtraBed),
+            earlyCheckIn: false,
+            lateCheckOut: false,
+            biayaTambahan: Math.round(numericExtra),
+            catatan: catatan || null,
+            actualCheckIn,
             createdById: auth.user.id,
+          },
+          include: {
+            guest: true,
+            room: { include: { roomType: true } },
+            ratePlan: true,
           },
         })
 
-        folio = await recalculateFolio(tx, folio.id)
+        let folio = await tx.folio.create({
+          data: {
+            nomorFolio: generateReferenceCode('FOL'),
+            reservationId: reservation.id,
+            status: 'OPEN',
+          },
+        })
+
+        if (walkIn) {
+          await tx.room.update({
+            where: { id: assignedRoom.id },
+            data: { status: 'TERISI' },
+          })
+          const perNightBase = Math.max(
+            0,
+            roomPrice.ratePerNight - discountForStayNight(roomPrice.discount, jumlahMalam, 0)
+          )
+          const firstNight = calculateTaxAndService({
+            baseAmount: perNightBase,
+            pajakDaerahPct: 0,
+            serviceChargePct: 0,
+            modeHarga: 'EXCLUSIVE',
+          })
+          await tx.folioCharge.create({
+            data: {
+              folioId: folio.id,
+              tanggal: new Date(),
+              kategori: 'KAMAR',
+              deskripsi: `Biaya Kamar Malam 1 - Kamar ${assignedRoom.nomor}`,
+              nominal: firstNight.subtotal,
+              pajak: 0,
+              serviceCharge: 0,
+              total: firstNight.total,
+              createdById: auth.user.id,
+            },
+          })
+          folio = await recalculateFolio(tx, folio.id)
+        }
+        created.push({
+          reservation,
+          folio,
+          baseTotal,
+          totalDiskon,
+          subtotal: taxResult.subtotal,
+        })
+
+        await createAuditLogInTransaction(tx, {
+          userId: auth.user.id,
+          aksi: 'CREATE',
+          entitas: 'Reservation',
+          entitasId: reservation.id,
+          dataAfter: {
+            kodeBooking: reservation.kodeBooking,
+            guestId: reservation.guestId,
+            roomId: reservation.roomId,
+            kunjunganId: visit.id,
+            status: reservation.status,
+            totalKeseluruhan: Math.round(reservation.totalKeseluruhan),
+            walkIn: Boolean(walkIn),
+          },
+          keterangan: `Membuat reservasi ${reservation.kodeBooking}${walkIn ? ' (Walk-In Check-In)' : ''}`,
+        })
+        if (totalDiskon > 0) {
+          await createAuditLogInTransaction(tx, {
+            userId: auth.user.id,
+            aksi: 'CREATE',
+            entitas: 'ReservationDiscount',
+            entitasId: reservation.id,
+            dataAfter: {
+              reservationId: reservation.id,
+              amount: totalDiskon,
+              reason: discountReason,
+              userId: auth.user.id,
+            },
+            keterangan: `Potongan harga reservasi ${reservation.kodeBooking}: Rp ${totalDiskon}`,
+          })
+        }
       }
 
-      const otaPct = komisiOtaPct ? Number(komisiOtaPct) : 0
+      const otaPct = commissionPct
       if (typeof sumberBooking === 'string' && sumberBooking.startsWith('OTA_') && otaPct > 0) {
         const komisiCategory = await tx.expenseCategory.findUnique({
           where: { id: 'ec-komisi-ota' },
         })
         if (komisiCategory) {
-          const komisiNominal = Math.round(taxResult.subtotal * (otaPct / 100))
+          const komisiNominal = Math.round(
+            created.reduce((sum, item) => sum + Math.round(item.subtotal * (otaPct / 100)), 0)
+          )
           if (komisiNominal > 0) {
             await tx.expense.create({
               data: {
                 tanggal: new Date(),
                 categoryId: komisiCategory.id,
                 departemen: komisiCategory.departemen,
-                nominal: komisiNominal,
+                nominal: Math.round(komisiNominal),
                 metodeBayar: 'TRANSFER',
                 vendor: namaOta || sumberBooking,
-                catatan: `Komisi OTA ${otaPct}% untuk reservasi ${kodeBooking}`,
+                catatan: `Komisi OTA ${otaPct}% untuk kunjungan ${visit.id}`,
                 jenisBeban: 'OPERASIONAL',
                 statusApproval: 'APPROVED',
                 createdById: auth.user.id,
@@ -380,34 +651,31 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      return { reservation, folio }
-    })
-
-    await createAuditLog({
-      userId: auth.user.id,
-      aksi: 'CREATE',
-      entitas: 'Reservation',
-      entitasId: result.reservation.id,
-      dataAfter: {
-        kodeBooking: result.reservation.kodeBooking,
-        guestId: result.reservation.guestId,
-        roomId: result.reservation.roomId,
-        status: result.reservation.status,
-        totalKeseluruhan: result.reservation.totalKeseluruhan,
-        walkIn: Boolean(walkIn),
-      },
-      keterangan: `Membuat reservasi ${result.reservation.kodeBooking}${walkIn ? ' (Walk-In Check-In)' : ''}`,
-    })
-
-    return NextResponse.json(
-      {
-        reservation: {
-          ...result.reservation,
-          guest: maskGuestIdentity(result.reservation.guest),
-          folio: result.folio,
+      return {
+        visit: {
+          ...visit,
+          nomorBukuTamu: bukuTamu.nomorBukuTamu,
+          bukuTamuPeriode: bukuTamu.bukuTamuPeriode,
         },
-        folio: result.folio,
-      },
+        created,
+        guest,
+      }
+    })
+
+    const first = result.created[0]
+    const reservations = result.created.map((item) => ({
+      ...item.reservation,
+      guest: maskGuestIdentity(result.guest),
+      folio: item.folio,
+    }))
+    return NextResponse.json(
+      projectReservationResponse({
+        kunjungan: result.visit,
+        reservation: reservations[0],
+        reservations,
+        folio: first.folio,
+        folios: result.created.map((item) => item.folio),
+      }, unlocked),
       { status: 201 }
     )
   } catch (err) {

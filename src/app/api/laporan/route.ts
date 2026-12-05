@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
-import { hasPermission } from '@/lib/auth'
+import {
+  FINANCIAL_UNLOCK_COOKIE,
+  isFinancialUnlocked,
+} from '@/lib/financial-unlock'
+import { projectReportResponse } from '@/lib/financial-fields'
+import { calculateCashBasisSummary } from '@/lib/cash-basis'
 import {
   addDaysStr,
   computeDailyMetrics,
@@ -10,23 +15,35 @@ import {
   DailyMetrics,
   getDayBounds,
   getMonthBounds,
-  getTodayWIB,
   isValidDateStr,
   isValidMonthStr,
 } from '@/lib/daily-metrics'
+import {
+  getTodayWibBusinessDate,
+  getUtcDateKey,
+  getWibBusinessDayBounds,
+} from '@/lib/wib-time'
 
 async function getFlashForDate(
-  dateStr: string
-): Promise<DailyMetrics & { isClosed: boolean }> {
-  const { dayStart } = getDayBounds(dateStr)
+  dateStr: string,
+  cutOffHariBisnis = '00:00'
+): Promise<DailyMetrics & { isClosed: boolean; calcVersion?: string; cutOffJam?: string }> {
+  const dateKey = getUtcDateKey(dateStr)
   const closed = await prisma.dailyClose.findUnique({
-    where: { tanggalBisnis: dayStart },
+    where: { tanggalBisnis: dateKey },
   })
 
   if (closed && closed.status === 'CLOSED') {
     const totalPendapatan = Math.round(
       closed.pendapatanKamar + closed.pendapatanLain
     )
+    const uangMasukByMethod =
+      closed.calcVersion !== 'WIB_CASH_V2'
+        ? {}
+        : await getMoneyReceivedByMethod(
+            dateStr,
+            closed.cutOffJam ?? cutOffHariBisnis
+          )
     return {
       tanggal: dateStr,
       kamarTersedia: closed.kamarTersedia,
@@ -34,26 +51,45 @@ async function getFlashForDate(
       okupansi: closed.okupansi,
       adr: closed.adr,
       revpar: closed.revpar,
-      pendapatanKamar: closed.pendapatanKamar,
-      pendapatanLain: closed.pendapatanLain,
+      pendapatanKamar: Math.round(closed.pendapatanKamar),
+      pendapatanLain: Math.round(closed.pendapatanLain),
       totalPendapatan,
-      totalPajak: closed.totalPajak,
-      totalServiceCharge: closed.totalServiceCharge,
-      biayaOperasional: closed.biayaOperasional,
-      biayaAlokasi: closed.biayaAlokasi,
-      komisiOta: closed.komisiOta,
-      totalBiaya: closed.totalBiaya,
-      labaOperasional: closed.labaOperasional,
-      labaKas: closed.labaKas,
-      uangMasuk: closed.uangMasuk,
-      uangKeluar: closed.uangKeluar,
-      posisiKas: closed.posisiKas,
+      totalPajak: Math.round(closed.totalPajak),
+      totalServiceCharge: Math.round(closed.totalServiceCharge),
+      biayaOperasional: Math.round(closed.biayaOperasional),
+      biayaAlokasi: Math.round(closed.biayaAlokasi),
+      komisiOta: Math.round(closed.komisiOta),
+      totalBiaya: Math.round(closed.totalBiaya),
+      labaOperasional: Math.round(closed.labaOperasional),
+      labaKas: Math.round(closed.labaKas),
+      uangMasuk: Math.round(closed.uangMasuk),
+      uangMasukByMethod,
+      uangKeluar: Math.round(closed.uangKeluar),
+      posisiKas: Math.round(closed.posisiKas),
       isClosed: true,
+      calcVersion: closed.calcVersion,
+      cutOffJam: closed.cutOffJam ?? cutOffHariBisnis,
     }
   }
 
   const live = await computeDailyMetrics(dateStr)
-  return { ...live, isClosed: false }
+  return { ...live, isClosed: false, calcVersion: 'WIB_CASH_V2', cutOffJam: cutOffHariBisnis }
+}
+
+async function getMoneyReceivedByMethod(
+  dateStr: string,
+  cutOffJam = '00:00'
+): Promise<Record<string, number>> {
+  const { dayStart, dayEnd } = getDayBounds(dateStr, cutOffJam)
+  const payments = await prisma.payment.findMany({
+    where: {
+      isVoid: false,
+      metode: { not: 'DIBAYAR_OTA' },
+      tanggal: { gte: dayStart, lte: dayEnd },
+    },
+    select: { metode: true, nominal: true, isVoid: true },
+  })
+  return calculateCashBasisSummary(payments, []).uangMasukByMethod
 }
 
 function stripProfitFields<T extends object>(
@@ -71,22 +107,25 @@ function stripProfitFields<T extends object>(
 }
 
 export async function GET(request: NextRequest) {
-  const { user, error } = await authorizeApi('laporan.read')
-  if (error) return error
+  const auth = await authorizeApi('laporan.read')
+  if (auth.error) return auth.error
 
   try {
+    const property = await prisma.property.findFirst({
+      select: { cutOffHariBisnis: true },
+    })
+    const cutOffHariBisnis = property?.cutOffHariBisnis ?? '00:00'
+    const defaultTanggal = getTodayWibBusinessDate(cutOffHariBisnis)
+
     const { searchParams } = new URL(request.url)
-    const canViewProfit = hasPermission(user.role, 'laporan.laba')
-    const type = searchParams.get('type')
-
-    if (type === 'profit' && !canViewProfit) {
-      return NextResponse.json(
-        { error: 'Akses ditolak. Peran Anda tidak memiliki izin melihat laporan laba.' },
-        { status: 403 }
-      )
-    }
-
-    const tanggal = (searchParams.get('tanggal') || getTodayWIB()).slice(0, 10)
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
+    const canViewProfit = unlocked
+    const tanggal = (
+      unlocked ? searchParams.get('tanggal') || defaultTanggal : defaultTanggal
+    ).slice(0, 10)
     if (!isValidDateStr(tanggal)) {
       return NextResponse.json(
         { error: 'Format tanggal tidak valid (gunakan YYYY-MM-DD)' },
@@ -94,7 +133,9 @@ export async function GET(request: NextRequest) {
       )
     }
 
-    const bulan = (searchParams.get('bulan') || tanggal.slice(0, 7)).slice(0, 7)
+    const bulan = (
+      unlocked ? searchParams.get('bulan') || tanggal.slice(0, 7) : tanggal.slice(0, 7)
+    ).slice(0, 7)
     if (!isValidMonthStr(bulan)) {
       return NextResponse.json(
         { error: 'Format bulan tidak valid (gunakan YYYY-MM)' },
@@ -110,8 +151,10 @@ export async function GET(request: NextRequest) {
     const periodEndStr = tanggal.startsWith(bulan) ? tanggal : monthEndStr
     const yearStartStr = `${bulan.slice(0, 4)}-01-01`
 
-    const { dayStart: monthStart } = getDayBounds(monthStartStr)
-    const { dayEnd: monthEnd } = getDayBounds(monthEndStr)
+    const { dayStart: monthStart } = getDayBounds(monthStartStr, cutOffHariBisnis)
+    const { dayEnd: monthEnd } = getDayBounds(monthEndStr, cutOffHariBisnis)
+    const { dayStart: monthNightStart } = getWibBusinessDayBounds(monthStartStr, '00:00')
+    const { dayEnd: monthNightEnd } = getWibBusinessDayBounds(monthEndStr, '00:00')
 
     const [
       dailyFlash,
@@ -122,8 +165,8 @@ export async function GET(request: NextRequest) {
       monthlyExpenses,
       monthlyRecurring,
     ] = await Promise.all([
-      getFlashForDate(tanggal),
-      getFlashForDate(yesterdayStr),
+      getFlashForDate(tanggal, cutOffHariBisnis),
+      getFlashForDate(yesterdayStr, cutOffHariBisnis),
       computePeriodMetrics(monthStartStr, periodEndStr),
       computePeriodMetrics(yearStartStr, periodEndStr),
       prisma.folioCharge.findMany({
@@ -158,8 +201,8 @@ export async function GET(request: NextRequest) {
       prisma.recurringExpense.findMany({
         where: {
           aktif: true,
-          periodeAwal: { lte: monthEnd },
-          periodeAkhir: { gte: monthStart },
+          periodeAwal: { lte: monthNightEnd },
+          periodeAkhir: { gte: monthNightStart },
         },
         include: {
           category: {
@@ -173,6 +216,7 @@ export async function GET(request: NextRequest) {
         },
       }),
     ])
+    const dailyFlashWithMethods = dailyFlash
 
     // Revenue by category
     const revMap = new Map<
@@ -185,6 +229,10 @@ export async function GET(request: NextRequest) {
     let revLainNonFnb = 0
 
     for (const c of monthlyCharges) {
+      const nominal = Math.round(c.nominal)
+      const pajak = Math.round(c.pajak)
+      const serviceCharge = Math.round(c.serviceCharge)
+      const total = Math.round(c.total)
       const existing = revMap.get(c.kategori) || {
         kategori: c.kategori,
         nominal: 0,
@@ -193,19 +241,19 @@ export async function GET(request: NextRequest) {
         total: 0,
         count: 0,
       }
-      existing.nominal += c.nominal
-      existing.pajak += c.pajak
-      existing.serviceCharge += c.serviceCharge
-      existing.total += c.total
+      existing.nominal += nominal
+      existing.pajak += pajak
+      existing.serviceCharge += serviceCharge
+      existing.total += total
       existing.count += 1
       revMap.set(c.kategori, existing)
 
       if (c.kategori === 'KAMAR') {
-        revKamar += c.nominal
+        revKamar += nominal
       } else if (c.kategori === 'MAKAN' || c.kategori === 'MINIBAR' || c.kategori === 'FNB') {
-        revFnb += c.nominal
+        revFnb += nominal
       } else {
-        revLainNonFnb += c.nominal
+        revLainNonFnb += nominal
       }
     }
 
@@ -243,8 +291,9 @@ export async function GET(request: NextRequest) {
 
     for (const exp of monthlyExpenses) {
       const dept = exp.departemen || exp.category.departemen
+      const nominal = Math.round(exp.nominal)
       if (exp.jenisBeban === 'OPERASIONAL') {
-        usaliExpenses[dept] = (usaliExpenses[dept] ?? 0) + exp.nominal
+        usaliExpenses[dept] = (usaliExpenses[dept] ?? 0) + nominal
       }
 
       const existing = expCatMap.get(exp.categoryId) || {
@@ -257,8 +306,8 @@ export async function GET(request: NextRequest) {
         total: 0,
         count: 0,
       }
-      existing.realisasi += exp.nominal
-      existing.total += exp.nominal
+      existing.realisasi += nominal
+      existing.total += nominal
       existing.count += 1
       expCatMap.set(exp.categoryId, existing)
     }
@@ -357,18 +406,18 @@ export async function GET(request: NextRequest) {
       usaliMonthlyBase.labaBersihOperasional = labaBersihOperasional
     }
 
-    return NextResponse.json({
+    return NextResponse.json(projectReportResponse({
       tanggal,
       bulan,
       canViewProfit,
-      dailyFlash: stripProfitFields(dailyFlash, canViewProfit),
+      dailyFlash: stripProfitFields(dailyFlashWithMethods, canViewProfit),
       yesterdayFlash: stripProfitFields(yesterdayFlash, canViewProfit),
       mtd: stripProfitFields(mtd, canViewProfit),
       ytd: stripProfitFields(ytd, canViewProfit),
       usaliMonthly: usaliMonthlyBase,
       expenseByCategory,
       revenueByCategory,
-    })
+    }, unlocked))
   } catch (err) {
     return handleApiError(err, 'GET /api/laporan')
   }

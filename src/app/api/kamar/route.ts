@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
 import { createAuditLog } from '@/lib/audit'
+import { requireSameOrigin } from '@/lib/csrf'
+import { projectRoomResponse } from '@/lib/financial-fields'
+import {
+  FINANCIAL_UNLOCK_COOKIE,
+  isFinancialUnlocked,
+} from '@/lib/financial-unlock'
 
 const VALID_ROOM_STATUSES = ['TERSEDIA', 'TERISI', 'OUT_OF_ORDER', 'MAINTENANCE']
 
@@ -15,10 +21,14 @@ function serializeFasilitas(fasilitas: unknown): string | null {
   return null
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
     const auth = await authorizeApi('kamar.read')
     if (auth.error) return auth.error
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
 
     const [roomTypes, rooms] = await Promise.all([
       prisma.roomType.findMany({
@@ -48,7 +58,7 @@ export async function GET() {
       (r) => r.status !== 'OUT_OF_ORDER' && r.status !== 'MAINTENANCE'
     ).length
 
-    return NextResponse.json({
+    return NextResponse.json(projectRoomResponse({
       roomTypes,
       rooms,
       summary: {
@@ -58,16 +68,23 @@ export async function GET() {
         outOfOrder,
         kamarTersedia,
       },
-    })
+    }, unlocked))
   } catch (err) {
     return handleApiError(err, 'GET /api/kamar')
   }
 }
 
 export async function POST(request: NextRequest) {
+  const csrfError = requireSameOrigin(request)
+  if (csrfError) return csrfError
+
   try {
     const auth = await authorizeApi('kamar.write')
     if (auth.error) return auth.error
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
 
     const body = await request.json()
 
@@ -115,7 +132,10 @@ export async function POST(request: NextRequest) {
         keterangan: `Menambah tipe kamar: ${roomType.nama}`,
       })
 
-      return NextResponse.json({ roomType }, { status: 201 })
+      return NextResponse.json(
+        projectRoomResponse({ roomType }, unlocked),
+        { status: 201 }
+      )
     }
 
     const nomor = typeof body.nomor === 'string' ? body.nomor.trim() : ''
@@ -199,7 +219,10 @@ export async function POST(request: NextRequest) {
       keterangan: `Menambah kamar nomor ${room.nomor} (${roomType.nama})`,
     })
 
-    return NextResponse.json({ room }, { status: 201 })
+    return NextResponse.json(
+      projectRoomResponse({ room }, unlocked),
+      { status: 201 }
+    )
   } catch (err) {
     return handleApiError(err, 'POST /api/kamar')
   }

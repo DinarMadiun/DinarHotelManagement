@@ -11,6 +11,7 @@ import {
   Save,
 } from 'lucide-react'
 import { formatPersen, formatTanggalPendek } from '@/lib/format'
+import { useFinancialKey } from '@/components/FinancialKeyContext'
 
 interface PropertyData {
   id: string
@@ -25,6 +26,7 @@ interface PropertyData {
   mataUang: string
   telepon: string | null
   email: string | null
+  lateCheckOutPct: number
 }
 
 interface TaxConfigData {
@@ -70,8 +72,10 @@ function formatWaktu(dateStr: string): string {
 }
 
 export default function PropertiPage() {
+  const { unlocked: financialUnlocked, loading: keyLoading } = useFinancialKey()
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
+  const [lateCheckOutPct, setLateCheckOutPct] = useState<number | null>(null)
 
   const [propertyForm, setPropertyForm] = useState<PropertyFormState>({
     nama: '',
@@ -87,8 +91,8 @@ export default function PropertiPage() {
   })
 
   const [taxForm, setTaxForm] = useState<TaxFormState>({
-    pajakDaerahPct: '10',
-    serviceChargePct: '10',
+    pajakDaerahPct: '0',
+    serviceChargePct: '0',
     modeHarga: 'EXCLUSIVE',
   })
 
@@ -123,6 +127,9 @@ export default function PropertiPage() {
 
         const prop: PropertyData | null = data.property
         if (prop) {
+          if (typeof prop.lateCheckOutPct === 'number') {
+            setLateCheckOutPct(prop.lateCheckOutPct)
+          }
           setPropertyForm({
             nama: prop.nama ?? '',
             alamat: prop.alamat ?? '',
@@ -140,8 +147,8 @@ export default function PropertiPage() {
         const tax: TaxConfigData | null = data.taxConfig
         if (tax) {
           setTaxForm({
-            pajakDaerahPct: String(tax.pajakDaerahPct),
-            serviceChargePct: String(tax.serviceChargePct),
+            pajakDaerahPct: '0',
+            serviceChargePct: '0',
             modeHarga: tax.modeHarga === 'INCLUSIVE' ? 'INCLUSIVE' : 'EXCLUSIVE',
           })
         }
@@ -222,8 +229,8 @@ export default function PropertiPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           taxConfig: {
-            pajakDaerahPct: Number(taxForm.pajakDaerahPct),
-            serviceChargePct: Number(taxForm.serviceChargePct),
+            pajakDaerahPct: 0,
+            serviceChargePct: 0,
             modeHarga: taxForm.modeHarga,
           },
         }),
@@ -240,8 +247,8 @@ export default function PropertiPage() {
 
       if (data.taxConfig) {
         setTaxForm({
-          pajakDaerahPct: String(data.taxConfig.pajakDaerahPct),
-          serviceChargePct: String(data.taxConfig.serviceChargePct),
+          pajakDaerahPct: '0',
+          serviceChargePct: '0',
           modeHarga:
             data.taxConfig.modeHarga === 'INCLUSIVE' ? 'INCLUSIVE' : 'EXCLUSIVE',
         })
@@ -264,7 +271,7 @@ export default function PropertiPage() {
     }
   }
 
-  if (loading) {
+  if (loading || keyLoading) {
     return (
       <div className="max-w-6xl mx-auto space-y-6">
         <div className="h-8 w-64 bg-slate-200 rounded animate-pulse" />
@@ -272,6 +279,55 @@ export default function PropertiPage() {
           <div className="h-96 bg-white rounded-xl border border-slate-200 animate-pulse" />
           <div className="h-96 bg-white rounded-xl border border-slate-200 animate-pulse" />
         </div>
+      </div>
+    )
+  }
+
+  if (!financialUnlocked) {
+    return (
+      <div className="mx-auto max-w-3xl space-y-6">
+        <header>
+          <h1 className="text-2xl font-bold text-slate-900">Profil Properti</h1>
+          <p className="mt-1 text-sm text-slate-500">
+            Informasi operasional properti.
+          </p>
+        </header>
+        {loadError && (
+          <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+            {loadError}
+          </p>
+        )}
+        <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
+          <h2 className="font-semibold text-slate-900">Informasi Properti</h2>
+          <dl className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <dt className="text-xs text-slate-500">Nama</dt>
+              <dd className="font-medium">{propertyForm.nama || '-'}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500">Alamat</dt>
+              <dd className="font-medium">{propertyForm.alamat || '-'}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500">Telepon</dt>
+              <dd className="font-medium">{propertyForm.telepon || '-'}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500">Jam Check-in</dt>
+              <dd className="font-medium">{propertyForm.jamCheckIn || '-'}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500">Jam Check-out</dt>
+              <dd className="font-medium">{propertyForm.jamCheckOut || '-'}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500">Persentase Late Check-out</dt>
+              <dd className="font-medium">
+                {lateCheckOutPct === null ? '-' : `${lateCheckOutPct}%`}
+              </dd>
+            </div>
+          </dl>
+        </section>
       </div>
     )
   }
@@ -286,7 +342,7 @@ export default function PropertiPage() {
             <span>Setup Properti &amp; Pajak</span>
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Kelola profil hotel, jam operasional, dan konfigurasi pajak serta service charge.
+            Kelola profil hotel dan jam operasional. Pajak dan service charge ditetapkan 0%.
           </p>
         </div>
       </div>
@@ -546,11 +602,9 @@ export default function PropertiPage() {
                 min="0"
                 max="100"
                 required
+                readOnly
                 value={taxForm.pajakDaerahPct}
-                onChange={(e) =>
-                  setTaxForm((prev) => ({ ...prev, pajakDaerahPct: e.target.value }))
-                }
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full rounded-lg border border-slate-300 bg-slate-100 px-3 py-2 text-sm text-slate-900"
               />
             </div>
 
@@ -564,65 +618,15 @@ export default function PropertiPage() {
                 min="0"
                 max="100"
                 required
+                readOnly
                 value={taxForm.serviceChargePct}
-                onChange={(e) =>
-                  setTaxForm((prev) => ({
-                    ...prev,
-                    serviceChargePct: e.target.value,
-                  }))
-                }
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full rounded-lg border border-slate-300 bg-slate-100 px-3 py-2 text-sm text-slate-900"
               />
             </div>
 
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                Mode Harga
-              </label>
-              <div className="space-y-2">
-                <label className="flex items-start gap-2.5 p-3 border border-slate-200 rounded-lg cursor-pointer hover:bg-slate-50">
-                  <input
-                    type="radio"
-                    name="modeHarga"
-                    value="EXCLUSIVE"
-                    checked={taxForm.modeHarga === 'EXCLUSIVE'}
-                    onChange={() =>
-                      setTaxForm((prev) => ({ ...prev, modeHarga: 'EXCLUSIVE' }))
-                    }
-                    className="mt-0.5 text-indigo-600 focus:ring-indigo-500"
-                  />
-                  <div className="text-xs">
-                    <p className="font-semibold text-slate-800">
-                      EXCLUSIVE (Belum Termasuk Pajak)
-                    </p>
-                    <p className="text-slate-500 mt-0.5">
-                      Pajak &amp; service charge ditambahkan di atas tarif dasar.
-                    </p>
-                  </div>
-                </label>
-
-                <label className="flex items-start gap-2.5 p-3 border border-slate-200 rounded-lg cursor-pointer hover:bg-slate-50">
-                  <input
-                    type="radio"
-                    name="modeHarga"
-                    value="INCLUSIVE"
-                    checked={taxForm.modeHarga === 'INCLUSIVE'}
-                    onChange={() =>
-                      setTaxForm((prev) => ({ ...prev, modeHarga: 'INCLUSIVE' }))
-                    }
-                    className="mt-0.5 text-indigo-600 focus:ring-indigo-500"
-                  />
-                  <div className="text-xs">
-                    <p className="font-semibold text-slate-800">
-                      INCLUSIVE (Sudah Termasuk Pajak)
-                    </p>
-                    <p className="text-slate-500 mt-0.5">
-                      Tarif jual sudah mencakup komponen pajak &amp; service charge.
-                    </p>
-                  </div>
-                </label>
-              </div>
-            </div>
+            <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
+              Pajak daerah dan service charge ditetapkan 0% sesuai kebijakan harga Hotel Din.Ar.
+            </p>
 
             <button
               type="submit"

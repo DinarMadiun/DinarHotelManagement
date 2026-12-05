@@ -2,13 +2,24 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
 import { createAuditLog } from '@/lib/audit'
+import { requireSameOrigin } from '@/lib/csrf'
+import {
+  FINANCIAL_LOCKED_MESSAGE,
+  FINANCIAL_UNLOCK_COOKIE,
+  isFinancialUnlocked,
+} from '@/lib/financial-unlock'
+import { projectPropertyResponse } from '@/lib/financial-fields'
 
 const VALID_TAX_MODES = ['INCLUSIVE', 'EXCLUSIVE']
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
-    const auth = await authorizeApi()
+    const auth = await authorizeApi('properti.read')
     if (auth.error) return auth.error
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
 
     const [property, taxConfig, taxHistory] = await Promise.all([
       prisma.property.findFirst(),
@@ -21,16 +32,40 @@ export async function GET() {
       }),
     ])
 
-    return NextResponse.json({ property, taxConfig, taxHistory })
+    const operationalProperty = property
+      ? { ...property, earlyCheckInFeePerHour: 0, lateCheckOutPct: 10 }
+      : null
+    const response = operationalProperty
+      ? projectPropertyResponse(
+          { property: operationalProperty, taxConfig, taxHistory },
+          unlocked
+        )
+      : unlocked
+        ? { property: null, taxConfig, taxHistory }
+        : { property: null }
+    return NextResponse.json(response)
   } catch (err) {
     return handleApiError(err, 'GET /api/properti')
   }
 }
 
 export async function PUT(request: NextRequest) {
+  const csrfError = requireSameOrigin(request)
+  if (csrfError) return csrfError
+
   try {
     const auth = await authorizeApi('properti.write')
     if (auth.error) return auth.error
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
+    if (!unlocked) {
+      return NextResponse.json(
+        { error: FINANCIAL_LOCKED_MESSAGE },
+        { status: 403 }
+      )
+    }
 
     const body = await request.json()
 
@@ -41,16 +76,16 @@ export async function PUT(request: NextRequest) {
       const service = Number(serviceChargePct)
       const mode = typeof modeHarga === 'string' ? modeHarga : 'EXCLUSIVE'
 
-      if (Number.isNaN(pajak) || pajak < 0 || pajak > 100) {
+      if (!Number.isFinite(pajak) || pajak !== 0) {
         return NextResponse.json(
-          { error: 'Persentase pajak daerah harus antara 0 dan 100.' },
+          { error: 'Pajak daerah ditetapkan 0% dan tidak dapat diubah.' },
           { status: 400 }
         )
       }
 
-      if (Number.isNaN(service) || service < 0 || service > 100) {
+      if (!Number.isFinite(service) || service !== 0) {
         return NextResponse.json(
-          { error: 'Persentase service charge harus antara 0 dan 100.' },
+          { error: 'Service charge ditetapkan 0% dan tidak dapat diubah.' },
           { status: 400 }
         )
       }
@@ -75,8 +110,8 @@ export async function PUT(request: NextRequest) {
 
         return tx.taxConfig.create({
           data: {
-            pajakDaerahPct: pajak,
-            serviceChargePct: service,
+            pajakDaerahPct: 0,
+            serviceChargePct: 0,
             modeHarga: mode,
             berlakuSejak: new Date(),
             aktif: true,
@@ -174,6 +209,8 @@ export async function PUT(request: NextRequest) {
           cutOffHariBisnis: propertyData.cutOffHariBisnis ?? '06:00',
           telepon: propertyData.telepon ?? null,
           email: propertyData.email ?? null,
+          earlyCheckInFeePerHour: 0,
+          lateCheckOutPct: 10,
         },
       })
 
@@ -191,7 +228,11 @@ export async function PUT(request: NextRequest) {
 
     const updated = await prisma.property.update({
       where: { id: existing.id },
-      data: propertyData,
+      data: {
+        ...propertyData,
+        earlyCheckInFeePerHour: 0,
+        lateCheckOutPct: 10,
+      },
     })
 
     await createAuditLog({

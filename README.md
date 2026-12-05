@@ -1,36 +1,48 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Hotel Din.Ar
 
-## Getting Started
+Hotel Din.Ar is an Indonesian hotel operations app for reservations, guest records, room status, folios, day close, and gated financial reports. All financial authorization is validated by the server; a client-side UI state is not an authorization control.
 
-First, run the development server:
+## Local development
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
+Use Node.js and pnpm from the repository root:
+
+```powershell
+pnpm install
 pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Configure required deployment secrets in the environment or your secret manager. Do not commit `.env` files or real secret values. `DATABASE_URL` is used by the app and `DIRECT_URL` by the guarded financial-key operator scripts.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+### Security environment variables
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+- `CSRF_ALLOWED_ORIGINS`: comma-separated, exact origin URLs for approved app hosts, for example `https://hotel.example,https://staff.example`. Each value must be an origin only (scheme, hostname, optional port), with no path or wildcard. Mutating API requests must have a matching `Origin` and `Host`; an unset or invalid allowlist fails closed.
+- `LOGIN_ATTEMPT_HMAC_SECRET`: a dedicated 32-byte secret encoded as exactly 64 hexadecimal characters. It is used to HMAC unknown usernames for login-attempt records; it is not the username, password, JWT secret, or financial key. Keep it in the deployment secret manager and do not log or commit it. Login throttling fails closed if it is missing or malformed.
 
-## Learn More
+Other deployment secrets, including `NEXTAUTH_SECRET`, `ENCRYPTION_KEY`, and database credentials, must also be set according to the deployment runbook. Never copy production values into this repository.
 
-To learn more about Next.js, take a look at the following resources:
+## Kunci Keuangan operator scripts
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Kunci Keuangan is global, is not a staff login password, and is never initialized with a default value. It is valid for a 15-minute server session. Only an authorized operator should run these guarded scripts after confirming the approved database target and following the operational runbook:
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```powershell
+pnpm exec tsx scripts/manage-financial-key.ts set --actor-id <active-user-id>
+pnpm exec tsx scripts/manage-financial-key.ts reset --actor-id <active-user-id>
+pnpm exec tsx scripts/reset-financial-key-lockout.ts --actor-id <active-user-id>
+```
 
-## Deploy on Vercel
+The scripts require `DIRECT_URL` and an exact `CONFIRM_DB_HOST` match, display the target for confirmation, and require the database name to be typed before proceeding. The key prompt does not echo the key. `set` initializes an unset key; `reset` replaces a configured key and revokes existing unlock sessions. The lockout reset clears only the global failed-attempt lockout; it does not change the key. These scripts make database changes and are not routine local-development commands.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Foreign-guest reporting (WNA / APOA)
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+The app does not provide an APOA/WNA CSV export. Guest nationality/WNA fields and on-screen counts remain available. Report foreign guests manually through the official [APOA portal](https://apoa.imigrasi.go.id), following the property's immigration-reporting procedure. Use the guest's original travel document to enter the required information directly in the official portal; do not use an export or treat a masked identity number in the app as the source document.
+
+## Verification
+
+```powershell
+pnpm test
+pnpm exec tsc --noEmit
+pnpm exec eslint src
+pnpm build
+```
+
+Database-backed tests and operator scripts require explicit owner approval and the guarded target-confirmation procedure. Do not use a production or shared database for local verification.

@@ -14,30 +14,41 @@ datasource db {
 // ==================== EPIC 8: Auth & Security ====================
 
 model User {
-  id           String   @id @default(uuid())
-  username     String   @unique
-  email        String?  @unique
-  passwordHash String
-  nama         String
-  role         String   @default("RESEPSIONIS") // OWNER, MANAJER, RESEPSIONIS, ADMIN_KEUANGAN
-  aktif        Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id                 String   @id @default(uuid())
+  username           String   @unique
+  email              String?  @unique
+  passwordHash       String
+  nama               String
+  role               String   @default("RESEPSIONIS") // OWNER, MANAJER, RESEPSIONIS, ADMIN_KEUANGAN
+  aktif              Boolean  @default(true)
+  mustChangePassword Boolean  @default(false)
+  sessionVersion     Int      @default(0)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
-  auditLogs      AuditLog[]
-  dailyCloses    DailyClose[]
-  expenses       Expense[]
-  folioCharges   FolioCharge[]
-  payments       Payment[]
-  reservations   Reservation[]
-  expenseApprovals Expense[]    @relation("ApprovedBy")
+  auditLogs               AuditLog[]
+  dailyCloses             DailyClose[]
+  expenses                Expense[]
+  folioCharges            FolioCharge[]
+  payments                Payment[]
+  reservations            Reservation[]
+  expenseApprovals        Expense[]                 @relation("ApprovedBy")
+  createdKunjungan        Kunjungan[]               @relation("KunjunganCreatedBy")
+  createdRoomTypeTariffs  RoomTypeTariff[]
+  waivedLateCheckOuts     Reservation[]             @relation("LateCheckOutWaivedBy")
+  updatedFinancialConfigs FinancialSecurityConfig[]
+  financialUnlockSessions FinancialUnlockSession[]
+  loginAttempts           LoginAttemptLog[]
+  createdImportTemplates  ImportMappingTemplate[]
+  createdImportBatches    ImportBatch[]             @relation("ImportBatchCreatedBy")
+  rolledBackImportBatches ImportBatch[]             @relation("ImportBatchRolledBackBy")
 }
 
 model AuditLog {
   id         String   @id @default(uuid())
   userId     String
   user       User     @relation(fields: [userId], references: [id])
-  aksi       String   // CREATE, UPDATE, DELETE, VOID, LOGIN, CLOSE_DAY, REOPEN_DAY
+  aksi       String   // CREATE, UPDATE, DELETE, VOID, LOGIN, LOGIN_FAIL, CLOSE_DAY, REOPEN_DAY, UNLOCK, FAIL, EXPIRE, WAIVE, EXPORT, IMPORT
   entitas    String   // Nama tabel/model
   entitasId  String?
   dataBefore String?  // JSON
@@ -47,332 +58,531 @@ model AuditLog {
   createdAt  DateTime @default(now())
 }
 
+// Serverless DB login throttling & failed-login audit log (B3, Item 5: never stores unknown usernames/passwords verbatim)
+model LoginThrottle {
+  scopeKey      String    @id // 'user:<normalized>' or 'ip:<platform-client-ip>'
+  scopeType     String    // USERNAME, IP
+  failedCount   Int       @default(0)
+  windowStartAt DateTime  @default(now())
+  lockedUntil   DateTime?
+  updatedAt     DateTime  @default(now()) @updatedAt
+
+  @@index([updatedAt])
+}
+
+model LoginAttemptLog {
+  id                  String   @id @default(uuid())
+  userId              String?
+  user                User?    @relation(fields: [userId], references: [id], onDelete: Restrict)
+  matchedUsername     String?  // Populated ONLY when userId IS NOT NULL
+  unknownUsernameHash String?  // HMAC-SHA256 hex digest when userId IS NULL; keyed by LOGIN_ATTEMPT_HMAC_SECRET
+  unknownUsernameLen  Int?     // Length of unknown input when userId IS NULL
+  success             Boolean
+  failureReason       String?
+  ipAddress           String?  // Platform-provided client IP header only
+  createdAt           DateTime @default(now())
+
+  @@index([createdAt(sort: Desc)])
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([unknownUsernameHash, createdAt(sort: Desc)])
+}
+
 // ==================== EPIC 1: Setup Properti ====================
 
 model Property {
-  id              String   @id @default(uuid())
-  nama            String
-  alamat          String?
-  kota            String?
-  provinsi        String?
-  zonaWaktu       String   @default("Asia/Jakarta") // WIB
-  jamCheckIn      String   @default("14:00")
-  jamCheckOut     String   @default("12:00")
-  cutOffHariBisnis String  @default("06:00")
-  mataUang        String   @default("IDR")
-  telepon         String?
-  email           String?
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  id                         String   @id @default(uuid())
+  nama                       String
+  alamat                     String?
+  kota                       String?
+  provinsi                   String?
+  zonaWaktu                  String   @default("Asia/Jakarta") // WIB
+  jamCheckIn                 String   @default("14:00")
+  jamCheckOut                String   @default("12:00")
+  cutOffHariBisnis           String   @default("00:00") // WIB HH:mm business-day cut-off (UNCONFIRMED; data-05 at M5 cut-over)
+  mataUang                   String   @default("IDR")
+  telepon                    String?
+  email                      String?
+  rekeningTransfer           String?
+  namaPenandatangan          String?
+  over2RateMode              String   @default("REPLACEMENT") // REPLACEMENT, SURCHARGE
+  childrenCountTowardOver2   Boolean  @default(true)
+  maxGuestsPerRoom           Int?
+  earlyCheckInFeePerHour     Float    @default(0) // Brief v3: OFF by default
+  lateCheckOutPct            Float    @default(10) // Flat 10% once (A2)
+  requireAddressForAllGuests Boolean  @default(false)
+  bukuTamuPrefix             String   @default("")
+  bukuTamuZeroPad            Int      @default(0)
+  bukuTamuResetPeriod        String   @default("YEARLY") // YEARLY, MONTHLY, NEVER
+  bukuTamuStartingNumber     Int      @default(1) // Applies only when counter row for period is first created
+  setoranRumusMode           String   @default("TUNAI_MIN_TUNAI_EXPENSE") // A3: configurable setoran formula
+  kasAwalSetoran             Float    @default(0) // A3: optional opening cash balance
+  createdAt                  DateTime @default(now())
+  updatedAt                  DateTime @updatedAt
 }
 
 model RoomType {
-  id           String   @id @default(uuid())
-  nama         String
-  kapasitas    Int      @default(2)
-  fasilitas    String?  // JSON array
-  deskripsi    String?
-  aktif        Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id        String   @id @default(uuid())
+  nama      String
+  kapasitas Int      @default(2)
+  fasilitas String?  // JSON array
+  deskripsi String?
+  aktif     Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  rooms      Room[]
-  ratePlans  RatePlan[]
+  rooms     Room[]
+  ratePlans RatePlan[]
+  tariffs   RoomTypeTariff[]
+}
+
+model RoomTypeTariff {
+  id              String   @id @default(uuid())
+  roomTypeId      String
+  roomType        RoomType @relation(fields: [roomTypeId], references: [id])
+  tarifDasar      Float    // Up to 2 guests (whole Rupiah)
+  tarifLebih2Tamu Float    // Over 2 guests (whole Rupiah)
+  berlakuSejak    DateTime // UTC instant; selected by stay check-in timestamp
+  createdById     String?
+  createdBy       User?    @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @default(now()) @updatedAt
+
+  @@unique([roomTypeId, berlakuSejak])
+  @@index([roomTypeId, berlakuSejak(sort: Desc)])
 }
 
 model Room {
-  id           String   @id @default(uuid())
-  nomor        String   @unique
-  lantai       Int?
-  roomTypeId   String
-  roomType     RoomType @relation(fields: [roomTypeId], references: [id])
-  status       String   @default("TERSEDIA") // TERSEDIA, TERISI, OUT_OF_ORDER, MAINTENANCE
-  aktif        Boolean  @default(true)
-  catatan      String?
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id         String   @id @default(uuid())
+  nomor      String   @unique
+  lantai     Int?
+  roomTypeId String
+  roomType   RoomType @relation(fields: [roomTypeId], references: [id])
+  status     String   @default("TERSEDIA") // TERSEDIA, TERISI, OUT_OF_ORDER, MAINTENANCE
+  aktif      Boolean  @default(true)
+  catatan    String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 
   reservations Reservation[]
 }
 
 model TaxConfig {
-  id              String   @id @default(uuid())
-  pajakDaerahPct  Float    @default(10.0)
-  serviceChargePct Float   @default(10.0)
-  modeHarga       String   @default("EXCLUSIVE") // INCLUSIVE, EXCLUSIVE
-  berlakuSejak    DateTime @default(now())
-  aktif           Boolean  @default(true)
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  id               String   @id @default(uuid())
+  pajakDaerahPct   Float    @default(0.0)
+  serviceChargePct Float    @default(0.0)
+  modeHarga        String   @default("EXCLUSIVE") // INCLUSIVE, EXCLUSIVE
+  berlakuSejak     DateTime @default(now())
+  aktif            Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 }
 
 // ==================== EPIC 2: Manajemen Tarif ====================
 
 model RatePlan {
-  id           String   @id @default(uuid())
-  nama         String
-  roomTypeId   String
-  roomType     RoomType @relation(fields: [roomTypeId], references: [id])
-  tarifDasar   Float
-  sumber       String   @default("UMUM") // UMUM, OTA, KORPORAT, LONG_STAY
-  inklusi      String?  // JSON: ["sarapan", "wifi"]
-  aktif        Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id         String   @id @default(uuid())
+  nama       String
+  roomTypeId String
+  roomType   RoomType @relation(fields: [roomTypeId], references: [id])
+  tarifDasar Float
+  sumber     String   @default("UMUM") // UMUM, OTA, KORPORAT, LONG_STAY
+  inklusi    String?  // JSON: ["sarapan", "wifi"]
+  aktif      Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 
   rateCalendars RateCalendar[]
   reservations  Reservation[]
 }
 
 model RateCalendar {
-  id           String   @id @default(uuid())
-  ratePlanId   String
-  ratePlan     RatePlan @relation(fields: [ratePlanId], references: [id])
-  tanggal      DateTime
-  kelasMusim   String   @default("NORMAL") // NORMAL, WEEKEND, HIGH_SEASON, LIBUR
+  id            String   @id @default(uuid())
+  ratePlanId    String
+  ratePlan      RatePlan @relation(fields: [ratePlanId], references: [id])
+  tanggal       DateTime
+  kelasMusim    String   @default("NORMAL") // NORMAL, WEEKEND, HIGH_SEASON, LIBUR
   tarifOverride Float?
-  aktif        Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  aktif         Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   @@unique([ratePlanId, tanggal])
+}
+
+// ==================== Legacy Excel Import (M7 / C2d) ====================
+
+model ImportMappingTemplate {
+  id             String   @id @default(uuid())
+  nama           String   @unique
+  sheetName      String?
+  headerRowIndex Int      @default(1)
+  mappingJson    String
+  createdById    String?
+  createdBy      User?    @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @default(now()) @updatedAt
+}
+
+model ImportBatch {
+  id                    String    @id @default(uuid())
+  fileHash              String
+  sheetName             String
+  mappingName           String
+  userId                String
+  user                  User      @relation("ImportBatchCreatedBy", fields: [userId], references: [id])
+  totalRowsRead         Int       @default(0)
+  importedRowCount      Int       @default(0)
+  skippedDuplicateCount Int       @default(0)
+  needsReviewCount      Int       @default(0)
+  summaryJson           String    // Counts and review row numbers only; never spreadsheet cell contents
+  status                String    @default("COMMITTED") // COMMITTED, ROLLED_BACK
+  rolledBackAt          DateTime?
+  rolledBackById        String?
+  rolledBackBy          User?     @relation("ImportBatchRolledBackBy", fields: [rolledBackById], references: [id], onDelete: Restrict)
+  rollbackReason        String?
+  createdAt             DateTime  @default(now())
+
+  guests       Guest[]
+  kunjungan    Kunjungan[]
+  reservations Reservation[]
+  folios       Folio[]
+  folioCharges FolioCharge[]
+  payments     Payment[]
+
+  @@index([fileHash, sheetName])
 }
 
 // ==================== EPIC 3: Data Tamu ====================
 
 model Guest {
-  id                 String   @id @default(uuid())
+  id                 String       @id @default(uuid())
   nama               String
   telepon            String?
   email              String?
-  jenisIdentitas     String?  // KTP, PASPOR, SIM
-  nomorIdentitas     String?  // Terenkripsi
-  kewarganegaraan    String   @default("WNI")
+  jenisIdentitas     String?      // KTP, PASPOR, SIM
+  nomorIdentitas     String?      // Terenkripsi AES-256-GCM
+  kewarganegaraan    String       @default("WNI")
+  tamuLangganan      Boolean      @default(false)
   kotaAsal           String?
   alamat             String?
-  flagVip            Boolean  @default(false)
-  flagBlacklist      Boolean  @default(false)
+  flagVip            Boolean      @default(false)
+  flagBlacklist      Boolean      @default(false)
   catatan            String?
-  persetujuanPrivasi Boolean  @default(false)
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  persetujuanPrivasi Boolean      @default(false)
+  importBatchId      String?      // Set ONLY for newly-created guests during M7 import; NEVER set on existing matched guests
+  importBatch        ImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: Restrict)
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
 
   reservations Reservation[]
+  kunjungan    Kunjungan[]
+
+  @@index([importBatchId])
 }
 
 // ==================== EPIC 4: Reservasi & Front Desk ====================
 
-model Reservation {
-  id              String    @id @default(uuid())
-  kodeBooking     String    @unique @default(uuid())
+// Additive visit entity grouping 1..N room reservations into ONE Buku Tamu No. & Visit Receipt Print View (A1)
+model Kunjungan {
+  id              String       @id @default(uuid())
   guestId         String
-  guest           Guest     @relation(fields: [guestId], references: [id])
+  guest           Guest        @relation(fields: [guestId], references: [id])
+  nomorBukuTamu   Int?         // Integer running number; NULL for legacy/unmapped stays ("-")
+  bukuTamuPeriode String?      // Active reset period ('2026', '202611', 'ALL'); partial unique in SQL
+  catatan         String?
+  importBatchId   String?
+  importBatch     ImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: Restrict)
+  createdById     String?
+  createdBy       User?        @relation("KunjunganCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @default(now()) @updatedAt
+
+  reservations Reservation[]
+
+  @@index([guestId])
+  @@index([importBatchId])
+}
+
+model Reservation {
+  id              String       @id @default(uuid())
+  kodeBooking     String       @unique @default(uuid())
+  kunjunganId     String?
+  kunjungan       Kunjungan?   @relation(fields: [kunjunganId], references: [id], onDelete: Restrict)
+  importBatchId   String?
+  importBatch     ImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: Restrict)
+  guestId         String
+  guest           Guest        @relation(fields: [guestId], references: [id])
   roomId          String?
-  room            Room?     @relation(fields: [roomId], references: [id])
+  room            Room?        @relation(fields: [roomId], references: [id])
   ratePlanId      String?
-  ratePlan        RatePlan? @relation(fields: [ratePlanId], references: [id])
-  
+  ratePlan        RatePlan?    @relation(fields: [ratePlanId], references: [id])
+
   tanggalCheckIn  DateTime
   tanggalCheckOut DateTime
   jumlahMalam     Int
-  jumlahDewasa    Int       @default(1)
-  jumlahAnak      Int       @default(0)
-  
+  jumlahDewasa    Int          @default(1)
+  jumlahAnak      Int          @default(0)
+
   // Snapshot tarif
-  tarifPerMalam   Float
-  totalTarif      Float
-  totalPajak      Float     @default(0)
-  totalServiceCharge Float  @default(0)
-  totalKeseluruhan Float    @default(0)
-  
-  sumberBooking   String    @default("WALK_IN") // WALK_IN, TELEPON_WA, OTA_TRAVELOKA, OTA_BOOKING, OTA_AGODA, OTA_TIKET, LANGSUNG, KORPORAT
+  tarifPerMalam      Float
+  totalTarif         Float
+  totalPajak         Float     @default(0)
+  totalServiceCharge Float     @default(0)
+  totalKeseluruhan   Float     @default(0)
+
+  sumberBooking   String       @default("WALK_IN")
   namaOta         String?
   komisiOtaPct    Float?
-  
-  status          String    @default("CONFIRMED") // TENTATIVE, CONFIRMED, CHECKED_IN, CHECKED_OUT, CANCELLED, NO_SHOW
+
+  status          String       @default("CONFIRMED")
   alasanBatal     String?
-  
+
   // Diskon
   diskonPct       Float?
   diskonNominal   Float?
   alasanDiskon    String?
   approvedBy      String?
-  
+
   // Biaya tambahan
-  extraBed        Boolean   @default(false)
+  extraBed        Boolean      @default(false)
   biayaExtraBed   Float?
-  earlyCheckIn    Boolean   @default(false)
-  lateCheckOut    Boolean   @default(false)
-  biayaTambahan   Float     @default(0)
-  
+  earlyCheckIn    Boolean      @default(false)
+  lateCheckOut    Boolean      @default(false)
+  biayaTambahan   Float        @default(0)
+
   catatan         String?
-  
+
   actualCheckIn   DateTime?
   actualCheckOut  DateTime?
-  
+
+  // Late check-out waiver audit fields (stripped at field level unless "Kunci Keuangan" is unlocked)
+  lateCheckOutWaivedFee    Float?
+  lateCheckOutWaivedReason String?
+  lateCheckOutWaivedAt     DateTime?
+  lateCheckOutWaivedById   String?
+  lateCheckOutWaivedBy     User?        @relation("LateCheckOutWaivedBy", fields: [lateCheckOutWaivedById], references: [id], onDelete: Restrict)
+
   createdById     String?
-  createdBy       User?     @relation(fields: [createdById], references: [id])
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
+  createdBy       User?        @relation(fields: [createdById], references: [id])
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
 
   folio Folio?
+
+  @@index([kunjunganId])
+  @@index([importBatchId])
 }
 
 // ==================== EPIC 5: Folio & Kasir ====================
 
 model Folio {
-  id             String   @id @default(uuid())
-  nomorFolio     String   @unique @default(uuid())
-  reservationId  String   @unique
-  reservation    Reservation @relation(fields: [reservationId], references: [id])
-  status         String   @default("OPEN") // OPEN, CLOSED, VOID
-  totalCharge    Float    @default(0)
-  totalPayment   Float    @default(0)
-  balance        Float    @default(0)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id            String       @id @default(uuid())
+  nomorFolio    String       @unique @default(uuid())
+  reservationId String       @unique
+  reservation   Reservation  @relation(fields: [reservationId], references: [id])
+  importBatchId String?
+  importBatch   ImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: Restrict)
+  status        String       @default("OPEN") // OPEN, CLOSED, VOID
+  totalCharge   Float        @default(0)
+  totalPayment  Float        @default(0)
+  balance       Float        @default(0)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
 
   charges  FolioCharge[]
   payments Payment[]
+
+  @@index([importBatchId])
+}
+
+model SequenceCounter {
+  counterKey String   // BUKU_TAMU
+  periodKey  String   // YYYY, YYYYMM, or ALL
+  lastValue  Int      @default(0)
+  updatedAt  DateTime @default(now()) @updatedAt
+
+  @@id([counterKey, periodKey])
+}
+
+// Singleton "Kunci Keuangan" & server-validated 15-minute unlock sessions (R8)
+model FinancialSecurityConfig {
+  id             String    @id @default("singleton")
+  keyHash        String?
+  failedAttempts Int       @default(0)
+  lockedUntil    DateTime?
+  updatedById    String?
+  updatedBy      User?     @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+  updatedAt      DateTime  @default(now()) @updatedAt
+}
+
+model FinancialUnlockSession {
+  id                   String    @id @default(uuid())
+  tokenHash            String    @unique
+  userId               String
+  user                 User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  unlockedAt           DateTime  @default(now())
+  expiresAt            DateTime
+  revokedAt            DateTime?
+  expiredAuditLoggedAt DateTime?
+
+  @@index([userId, expiresAt(sort: Desc)])
 }
 
 model FolioCharge {
-  id              String   @id @default(uuid())
-  folioId         String
-  folio           Folio    @relation(fields: [folioId], references: [id])
-  tanggal         DateTime
-  kategori        String   // KAMAR, LAUNDRY, MAKAN, PARKIR, MINIBAR, LAINNYA
-  deskripsi       String
-  nominal         Float
-  pajak           Float    @default(0)
-  serviceCharge   Float    @default(0)
-  total           Float
-  isVoid          Boolean  @default(false)
-  alasanVoid      String?
-  voidAt          DateTime?
-  createdById     String?
-  createdBy       User?    @relation(fields: [createdById], references: [id])
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
-}
-
-model Payment {
-  id            String   @id @default(uuid())
+  id            String       @id @default(uuid())
   folioId       String
-  folio         Folio    @relation(fields: [folioId], references: [id])
+  folio         Folio        @relation(fields: [folioId], references: [id])
+  importBatchId String?
+  importBatch   ImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: Restrict)
   tanggal       DateTime
-  metode        String   // TUNAI, TRANSFER, QRIS, KARTU_KREDIT, KARTU_DEBIT, DIBAYAR_OTA, DEPOSIT
+  kategori      String       // KAMAR, LAUNDRY, MAKAN, PARKIR, MINIBAR, LAINNYA, PENYESUAIAN
+  deskripsi     String
   nominal       Float
-  keterangan    String?
-  nomorReferensi String?
-  isVoid        Boolean  @default(false)
+  pajak         Float        @default(0)
+  serviceCharge Float        @default(0)
+  total         Float
+  isVoid        Boolean      @default(false)
   alasanVoid    String?
   voidAt        DateTime?
   createdById   String?
-  createdBy     User?    @relation(fields: [createdById], references: [id])
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  createdBy     User?        @relation(fields: [createdById], references: [id])
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@index([importBatchId])
+}
+
+model Payment {
+  id             String       @id @default(uuid())
+  folioId        String
+  folio          Folio        @relation(fields: [folioId], references: [id])
+  paymentGroupId String?      // Shared UUID for multi-room allocated payments (D3, B1)
+  importBatchId  String?
+  importBatch    ImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: Restrict)
+  tanggal        DateTime
+  metode         String       // TUNAI, TRANSFER, REDDOORZ, QRIS, KARTU_KREDIT, KARTU_DEBIT, DIBAYAR_OTA, DEPOSIT
+  nominal        Float
+  keterangan     String?
+  nomorReferensi String?
+  isVoid         Boolean      @default(false)
+  alasanVoid     String?
+  voidAt         DateTime?
+  createdById    String?
+  createdBy      User?        @relation(fields: [createdById], references: [id])
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([paymentGroupId])
+  @@index([importBatchId])
 }
 
 // ==================== EPIC 6: Pengeluaran Operasional ====================
 
 model ExpenseCategory {
-  id           String   @id @default(uuid())
-  nama         String
-  departemen   String   // KAMAR, FNB, TAK_TERDISTRIBUSI, TETAP
-  kodeUsali    String?  // Pemetaan USALI
-  aktif        Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id         String   @id @default(uuid())
+  nama       String
+  departemen String   // KAMAR, FNB, TAK_TERDISTRIBUSI, TETAP
+  kodeUsali  String?  // Pemetaan USALI
+  aktif      Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 
   expenses          Expense[]
   recurringExpenses RecurringExpense[]
 }
 
 model Expense {
-  id              String   @id @default(uuid())
-  tanggal         DateTime
-  categoryId      String
-  category        ExpenseCategory @relation(fields: [categoryId], references: [id])
-  departemen      String
-  nominal         Float
-  metodeBayar     String   // TUNAI, TRANSFER, KAS_KECIL
-  vendor          String?
-  catatan         String?
-  fotoNota        String?  // Path file
-  jenisBeban      String   @default("OPERASIONAL") // OPERASIONAL, INVESTASI
-  statusApproval  String   @default("APPROVED") // PENDING, APPROVED, REJECTED
-  approvedById    String?
-  approvedBy      User?    @relation("ApprovedBy", fields: [approvedById], references: [id])
-  createdById     String?
-  createdBy       User?    @relation(fields: [createdById], references: [id])
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  id             String          @id @default(uuid())
+  tanggal        DateTime
+  categoryId     String
+  category       ExpenseCategory @relation(fields: [categoryId], references: [id])
+  departemen     String
+  nominal        Float
+  metodeBayar    String          // TUNAI, TRANSFER, KAS_KECIL
+  vendor         String?
+  catatan        String?
+  fotoNota       String?         // Path file
+  jenisBeban     String          @default("OPERASIONAL") // OPERASIONAL, INVESTASI
+  statusApproval String          @default("APPROVED") // PENDING, APPROVED, REJECTED
+  approvedById   String?
+  approvedBy     User?           @relation("ApprovedBy", fields: [approvedById], references: [id])
+  createdById    String?
+  createdBy      User?           @relation(fields: [createdById], references: [id])
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
 }
 
 model RecurringExpense {
-  id              String   @id @default(uuid())
-  nama            String
-  categoryId      String
-  category        ExpenseCategory @relation(fields: [categoryId], references: [id])
-  nominal         Float
-  periodeAwal     DateTime
-  periodeAkhir    DateTime
-  alokasiHarian   Float    // nominal / jumlah hari
-  aktif           Boolean  @default(true)
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  id            String          @id @default(uuid())
+  nama          String
+  categoryId    String
+  category      ExpenseCategory @relation(fields: [categoryId], references: [id])
+  nominal       Float
+  periodeAwal   DateTime
+  periodeAkhir  DateTime
+  alokasiHarian Float           // nominal / jumlah hari
+  aktif         Boolean         @default(true)
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
 }
 
 // ==================== EPIC 7: Tutup Hari & Laporan ====================
 
 model DailyClose {
-  id              String   @id @default(uuid())
-  tanggalBisnis   DateTime @unique
-  status          String   @default("OPEN") // OPEN, CLOSED
-  
+  id            String   @id @default(uuid())
+  tanggalBisnis DateTime @unique
+  status        String   @default("OPEN") // OPEN, CLOSED
+  calcVersion   String   @default("LEGACY_UTC_V1") // LEGACY_UTC_V1, WIB_CASH_V2 (D6)
+  cutOffJam     String?  // Snapshot of WIB HH:mm cut-off used when closed
+
+  // Setoran & Selisih Kas (A3, Item 6: stripped at field level unless Kunci Keuangan is unlocked)
+  kasDiharapkan  Float?
+  kasFisikHitung Float?
+  selisihKas     Float?
+  catatanSetoran String?
+
   // Snapshot ringkasan
-  kamarTersedia   Int      @default(0)
-  kamarTerjual    Int      @default(0)
-  okupansi        Float    @default(0)
-  adr             Float    @default(0)  // Average Daily Rate
-  revpar          Float    @default(0)
-  
-  pendapatanKamar     Float @default(0)
-  pendapatanLain      Float @default(0)
-  totalPajak          Float @default(0)
-  totalServiceCharge  Float @default(0)
-  
-  totalBiaya          Float @default(0)
-  biayaOperasional    Float @default(0)
-  biayaAlokasi        Float @default(0)
-  komisiOta           Float @default(0)
-  
-  labaOperasional     Float @default(0)
-  labaKas             Float @default(0)
-  
-  uangMasuk           Float @default(0)
-  uangKeluar          Float @default(0)
-  posisiKas           Float @default(0)
-  
-  closedById    String?
-  closedBy      User?    @relation(fields: [closedById], references: [id])
-  closedAt      DateTime?
-  reopenAlasan  String?
-  reopenAt      DateTime?
-  
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  kamarTersedia Int   @default(0)
+  kamarTerjual  Int   @default(0)
+  okupansi      Float @default(0)
+  adr           Float @default(0)
+  revpar        Float @default(0)
+
+  pendapatanKamar    Float @default(0)
+  pendapatanLain     Float @default(0)
+  totalPajak         Float @default(0)
+  totalServiceCharge Float @default(0)
+
+  totalBiaya       Float @default(0)
+  biayaOperasional Float @default(0)
+  biayaAlokasi     Float @default(0)
+  komisiOta        Float @default(0)
+
+  labaOperasional Float @default(0)
+  labaKas         Float @default(0)
+
+  uangMasuk  Float @default(0)
+  uangKeluar Float @default(0)
+  posisiKas  Float @default(0)
+
+  closedById   String?
+  closedBy     User?     @relation(fields: [closedById], references: [id])
+  closedAt     DateTime?
+  reopenAlasan String?
+  reopenAt     DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 // ==================== Kas Kecil ====================
 
 model PettyCash {
-  id          String   @id @default(uuid())
-  tanggal     DateTime
-  jenis       String   // SALDO_AWAL, TOP_UP, PENGELUARAN, REKONSILIASI
-  nominal     Float
-  saldo       Float    // Running balance
-  keterangan  String?
-  createdAt   DateTime @default(now())
+  id         String   @id @default(uuid())
+  tanggal    DateTime
+  jenis      String   // SALDO_AWAL, TOP_UP, PENGELUARAN, REKONSILIASI
+  nominal    Float
+  saldo      Float    // Running balance
+  keterangan String?
+  createdAt  DateTime @default(now())
 }

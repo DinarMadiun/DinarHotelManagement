@@ -19,13 +19,13 @@ import {
   RefreshCw,
   Search,
   Sparkles,
-  UserPlus,
   X,
   XCircle,
   Zap,
 } from 'lucide-react'
 import {
   formatRupiah,
+  formatRentangTanggalWib,
   formatTanggal,
   formatTanggalPendek,
   hitungJumlahMalam,
@@ -35,6 +35,8 @@ import {
   formatGuestAddress,
   validateGuestAddress,
 } from '@/lib/guest-validation'
+import { isAfterNoonWib } from '@/lib/wib-time'
+import { useFinancialKey } from '@/components/FinancialKeyContext'
 
 interface RoomType {
   id: string
@@ -58,18 +60,18 @@ interface Guest {
   telepon: string | null
   email: string | null
   alamat: string | null
+  kewarganegaraan: string
+  jenisIdentitas: string | null
+  nomorIdentitas: string | null
   flagVip: boolean
   flagBlacklist: boolean
 }
 
-interface RatePlan {
+interface GuestSearchResult {
   id: string
   nama: string
-  roomTypeId: string
-  roomType?: RoomType
-  tarifDasar: number
-  sumber: string
-  aktif: boolean
+  telepon: string | null
+  lastStay: string | null
 }
 
 interface FolioSummary {
@@ -88,8 +90,6 @@ interface Reservation {
   guest: Guest
   roomId: string | null
   room: Room | null
-  ratePlanId: string | null
-  ratePlan: RatePlan | null
   tanggalCheckIn: string
   tanggalCheckOut: string
   jumlahMalam: number
@@ -101,20 +101,28 @@ interface Reservation {
   totalServiceCharge: number
   totalKeseluruhan: number
   sumberBooking: string
-  namaOta: string | null
-  komisiOtaPct: number | null
   status: string
   alasanBatal: string | null
-  diskonPct: number | null
-  diskonNominal: number | null
-  alasanDiskon: string | null
-  extraBed: boolean
-  biayaExtraBed: number | null
-  earlyCheckIn: boolean
-  lateCheckOut: boolean
-  biayaTambahan: number
   catatan: string | null
   folio?: FolioSummary | null
+}
+
+interface ReservationPricePreview {
+  nights: number
+  subtotal: number
+  discount: number
+  total: number
+  requiresFinancialKey: boolean
+  rooms: Array<{
+    roomId: string
+    roomNumber: string
+    roomTypeName: string
+    ratePerNight: number
+    nights: number
+    subtotal: number
+    discount: number
+    total: number
+  }>
 }
 
 type StatusTab = 'Semua' | 'CONFIRMED' | 'CHECKED_IN' | 'CHECKED_OUT' | 'CANCELLED'
@@ -201,13 +209,12 @@ function getSumberLabel(sumber: string): string {
 }
 
 export default function ReservasiPage() {
+  const { unlocked: financialUnlocked } = useFinancialKey()
   const todayStr = useMemo(() => toDateInputValue(new Date()), [])
   const tomorrowStr = useMemo(() => addDays(todayStr, 1), [todayStr])
 
   const [reservations, setReservations] = useState<Reservation[]>([])
   const [rooms, setRooms] = useState<Room[]>([])
-  const [guests, setGuests] = useState<Guest[]>([])
-  const [ratePlans, setRatePlans] = useState<RatePlan[]>([])
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -224,27 +231,43 @@ export default function ReservasiPage() {
   const [submitting, setSubmitting] = useState(false)
   const [formError, setFormError] = useState('')
 
-  const [guestId, setGuestId] = useState('')
-  const [guestSearch, setGuestSearch] = useState('')
+  const [oldGuestSearch, setOldGuestSearch] = useState('')
+  const [oldGuestSearchState, setOldGuestSearchState] = useState<{
+    query: string
+    guests: GuestSearchResult[]
+    error?: string
+  } | null>(null)
+  const [selectedGuest, setSelectedGuest] = useState<Guest | null>(null)
+  const [guestName, setGuestName] = useState('')
+  const [guestPhone, setGuestPhone] = useState('')
   const [guestAlamat, setGuestAlamat] = useState('')
+  const [guestNationality, setGuestNationality] = useState('Indonesia')
+  const [guestIdentityType, setGuestIdentityType] = useState('KTP')
+  const [guestIdentityNumber, setGuestIdentityNumber] = useState('')
+  const [saveGuestForNextTime, setSaveGuestForNextTime] = useState(false)
+  const [duplicateState, setDuplicateState] = useState<{
+    key: string
+    guest: GuestSearchResult | null
+    error?: string
+  } | null>(null)
+  const [guestDetailLoading, setGuestDetailLoading] = useState(false)
   const [tanggalCheckIn, setTanggalCheckIn] = useState(todayStr)
   const [tanggalCheckOut, setTanggalCheckOut] = useState(tomorrowStr)
   const [roomId, setRoomId] = useState('')
+  const [additionalRoomIds, setAdditionalRoomIds] = useState<string[]>([])
   const [availableRooms, setAvailableRooms] = useState<Room[]>([])
   const [checkingAvailability, setCheckingAvailability] = useState(false)
-  const [ratePlanId, setRatePlanId] = useState('')
-  const [tarifOverride, setTarifOverride] = useState('')
   const [sumberBooking, setSumberBooking] = useState('LANGSUNG')
-  const [komisiOtaPct, setKomisiOtaPct] = useState('')
-  const [diskonPct, setDiskonPct] = useState('')
+  const [diskonNominal, setDiskonNominal] = useState('')
   const [alasanDiskon, setAlasanDiskon] = useState('')
-  const [extraBed, setExtraBed] = useState(false)
-  const [biayaExtraBed, setBiayaExtraBed] = useState('100000')
-  const [earlyCheckIn, setEarlyCheckIn] = useState(false)
-  const [lateCheckOut, setLateCheckOut] = useState(false)
   const [jumlahDewasa, setJumlahDewasa] = useState('1')
   const [jumlahAnak, setJumlahAnak] = useState('0')
   const [catatan, setCatatan] = useState('')
+  const [pricePreviewState, setPricePreviewState] = useState<{
+    query: string
+    preview?: ReservationPricePreview
+    error?: string
+  } | null>(null)
 
   // Action Modals
   const [actionLoading, setActionLoading] = useState(false)
@@ -252,6 +275,11 @@ export default function ReservasiPage() {
   const [checkInRoomId, setCheckInRoomId] = useState('')
   const [checkInGuestAlamat, setCheckInGuestAlamat] = useState('')
   const [checkInModalError, setCheckInModalError] = useState('')
+  const [checkOutTarget, setCheckOutTarget] = useState<Reservation | null>(null)
+  const [checkOutModalError, setCheckOutModalError] = useState('')
+  const [checkOutPaymentMethod, setCheckOutPaymentMethod] = useState('TUNAI')
+  const [checkOutDecision, setCheckOutDecision] = useState<'CHARGE' | 'WAIVE'>('CHARGE')
+  const [checkOutWaiverReason, setCheckOutWaiverReason] = useState('')
   const [moveRoomTarget, setMoveRoomTarget] = useState<Reservation | null>(null)
   const [moveNewRoomId, setMoveNewRoomId] = useState('')
   const [extendTarget, setExtendTarget] = useState<Reservation | null>(null)
@@ -265,15 +293,15 @@ export default function ReservasiPage() {
     setTimeout(() => setToast(''), 4000)
   }, [])
 
-  const fetchAllData = useCallback(async () => {
-    setLoading(true)
-    setError('')
+  const fetchAllData = useCallback(async (showLoading = true) => {
+    if (showLoading) {
+      setLoading(true)
+      setError('')
+    }
     try {
-      const [resReservasi, resKamar, resTamu, resTarif] = await Promise.all([
+      const [resReservasi, resKamar] = await Promise.all([
         fetch('/api/reservasi'),
         fetch('/api/kamar'),
-        fetch('/api/tamu'),
-        fetch('/api/tarif'),
       ])
 
       if (!resReservasi.ok) {
@@ -281,17 +309,13 @@ export default function ReservasiPage() {
         throw new Error(d.error || 'Gagal memuat data reservasi')
       }
 
-      const [dataRes, dataKamar, dataTamu, dataTarif] = await Promise.all([
+      const [dataRes, dataKamar] = await Promise.all([
         resReservasi.json(),
         resKamar.ok ? resKamar.json() : Promise.resolve({ rooms: [] }),
-        resTamu.ok ? resTamu.json() : Promise.resolve({ guests: [] }),
-        resTarif.ok ? resTarif.json() : Promise.resolve({ ratePlans: [] }),
       ])
 
       setReservations(dataRes.reservations || [])
       setRooms(dataKamar.rooms || [])
-      setGuests(dataTamu.guests || [])
-      setRatePlans(dataTarif.ratePlans || [])
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Terjadi kesalahan saat memuat data')
     } finally {
@@ -300,20 +324,80 @@ export default function ReservasiPage() {
   }, [])
 
   useEffect(() => {
-    fetchAllData()
+    const query = oldGuestSearch.trim()
+    if (query.length < 3) return
+
+    let cancelled = false
+    const timer = setTimeout(() => {
+      void fetch(`/api/tamu/search?q=${encodeURIComponent(query)}`)
+        .then(async (response) => {
+          const data = await response.json()
+          if (!response.ok) throw new Error(data.error || 'Gagal mencari tamu lama')
+          if (!cancelled) setOldGuestSearchState({ query, guests: data.guests || [] })
+        })
+        .catch((error: unknown) => {
+          if (!cancelled) {
+            setOldGuestSearchState({
+              query,
+              guests: [],
+              error: error instanceof Error ? error.message : 'Gagal mencari tamu lama',
+            })
+          }
+        })
+    }, 250)
+
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [oldGuestSearch])
+
+  const duplicateSearchKey = `${guestName.trim().toLowerCase()}\u0000${guestPhone.trim()}`
+  useEffect(() => {
+    const nama = guestName.trim()
+    const telepon = guestPhone.trim()
+    if (selectedGuest || !nama || !telepon) return
+    const query = nama.length >= 3 ? nama : telepon
+    if (query.length < 3) return
+
+    let cancelled = false
+    const params = new URLSearchParams({ q: query, nama, telepon })
+    void fetch(`/api/tamu/search?${params.toString()}`)
+      .then(async (response) => {
+        const data = await response.json()
+        if (!response.ok) throw new Error(data.error || 'Gagal memeriksa tamu serupa')
+        if (!cancelled) {
+          setDuplicateState({ key: duplicateSearchKey, guest: data.duplicate ?? null })
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setDuplicateState({
+            key: duplicateSearchKey,
+            guest: null,
+            error: error instanceof Error ? error.message : 'Gagal memeriksa tamu serupa',
+          })
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [duplicateSearchKey, guestName, guestPhone, selectedGuest])
+
+  useEffect(() => {
+    async function loadInitialData() {
+      await fetchAllData(false)
+    }
+    void loadInitialData()
   }, [fetchAllData])
 
   // Check room availability when dates change inside modal
   useEffect(() => {
     if (!showCreateModal) return
-    if (!tanggalCheckIn || !tanggalCheckOut || tanggalCheckOut <= tanggalCheckIn) {
-      setAvailableRooms([])
-      return
-    }
+    if (!tanggalCheckIn || !tanggalCheckOut || tanggalCheckOut <= tanggalCheckIn) return
 
     let cancelled = false
     async function checkAvail() {
-      setCheckingAvailability(true)
       try {
         const res = await fetch(
           `/api/reservasi?checkAvailability=1&checkIn=${encodeURIComponent(
@@ -326,6 +410,7 @@ export default function ReservasiPage() {
           const avail: Room[] = data.rooms || []
           setAvailableRooms(avail)
           setRoomId((prev) => (prev && avail.some((r) => r.id === prev) ? prev : ''))
+          setAdditionalRoomIds((prev) => prev.filter((id) => avail.some((r) => r.id === id)))
         }
       } catch {
         // ignore transient error
@@ -344,105 +429,168 @@ export default function ReservasiPage() {
     const co = addDays(ci, 1)
     setIsWalkIn(walkInMode)
     setFormError('')
-    setGuestId('')
-    setGuestSearch('')
+    setOldGuestSearch('')
+    setOldGuestSearchState(null)
+    setSelectedGuest(null)
+    setGuestName('')
+    setGuestPhone('')
     setGuestAlamat('')
+    setGuestNationality('Indonesia')
+    setGuestIdentityType('KTP')
+    setGuestIdentityNumber('')
+    setSaveGuestForNextTime(false)
+    setDuplicateState(null)
     setTanggalCheckIn(ci)
     setTanggalCheckOut(co)
+    setCheckingAvailability(true)
     setRoomId(presetRoomId)
-    setRatePlanId('')
-    setTarifOverride('')
+    setAdditionalRoomIds([])
     setSumberBooking(walkInMode ? 'WALK_IN' : 'LANGSUNG')
-    setKomisiOtaPct('')
-    setDiskonPct('')
+    setDiskonNominal('')
     setAlasanDiskon('')
-    setExtraBed(false)
-    setBiayaExtraBed('100000')
-    setEarlyCheckIn(false)
-    setLateCheckOut(false)
     setJumlahDewasa('1')
     setJumlahAnak('0')
     setCatatan('')
+    setPricePreviewState(null)
     setShowCreateModal(true)
   }
 
-  // Filter rate plans relevant to selected room's roomType
-  const selectedRoomObj = useMemo(
-    () => availableRooms.find((r) => r.id === roomId) || rooms.find((r) => r.id === roomId),
-    [availableRooms, rooms, roomId]
+  const guestSearchQuery = oldGuestSearch.trim()
+  const oldGuestSearchResults =
+    oldGuestSearchState?.query === guestSearchQuery ? oldGuestSearchState.guests : []
+  const oldGuestSearchError =
+    oldGuestSearchState?.query === guestSearchQuery ? oldGuestSearchState.error ?? '' : ''
+  const oldGuestSearchLoading =
+    guestSearchQuery.length >= 3 && oldGuestSearchState?.query !== guestSearchQuery
+  const duplicateHint =
+    duplicateState?.key === duplicateSearchKey ? duplicateState.guest : null
+  const duplicateHintError =
+    duplicateState?.key === duplicateSearchKey ? duplicateState.error ?? '' : ''
+
+  const selectedRoomIds = useMemo(
+    () => Array.from(new Set([roomId, ...additionalRoomIds].filter(Boolean))),
+    [additionalRoomIds, roomId]
   )
-
-  const filteredRatePlans = useMemo(() => {
-    const active = ratePlans.filter((rp) => rp.aktif)
-    if (!selectedRoomObj) return active
-    const matching = active.filter((rp) => rp.roomTypeId === selectedRoomObj.roomTypeId)
-    return matching.length > 0 ? matching : active
-  }, [ratePlans, selectedRoomObj])
-
-  // Auto-select first matching rate plan when room changes and ratePlanId is incompatible
-  useEffect(() => {
-    if (!showCreateModal || !selectedRoomObj) return
-    const matching = ratePlans.filter(
-      (rp) => rp.aktif && rp.roomTypeId === selectedRoomObj.roomTypeId
-    )
-    if (matching.length > 0 && !matching.some((rp) => rp.id === ratePlanId)) {
-      const preferred = matching.find((rp) => rp.sumber === 'UMUM') || matching[0]
-      setRatePlanId(preferred.id)
-    }
-  }, [showCreateModal, selectedRoomObj, ratePlans, ratePlanId])
-
-  const selectedRatePlan = useMemo(
-    () => ratePlans.find((rp) => rp.id === ratePlanId),
-    [ratePlans, ratePlanId]
-  )
-
-  const filteredGuests = useMemo(() => {
-    const q = guestSearch.trim().toLowerCase()
-    if (!q) return guests
-    return guests.filter(
-      (g) =>
-        g.nama.toLowerCase().includes(q) ||
-        (g.telepon && g.telepon.toLowerCase().includes(q)) ||
-        (g.email && g.email.toLowerCase().includes(q))
-    )
-  }, [guests, guestSearch])
-
-  const selectedGuest = useMemo(
-    () => guests.find((g) => g.id === guestId),
-    [guests, guestId]
-  )
-
-  const isOtaBooking = sumberBooking.startsWith('OTA_')
 
   const jumlahMalamPreview = useMemo(() => {
     if (!tanggalCheckIn || !tanggalCheckOut) return 0
-    const ci = new Date(`${tanggalCheckIn}T00:00:00`)
-    const co = new Date(`${tanggalCheckOut}T00:00:00`)
+    const ci = new Date(`${tanggalCheckIn}T00:00:00+07:00`)
+    const co = new Date(`${tanggalCheckOut}T00:00:00+07:00`)
     const diff = hitungJumlahMalam(ci, co)
     return diff > 0 ? diff : 0
   }, [tanggalCheckIn, tanggalCheckOut])
 
-  const estimasiSubtotal = useMemo(() => {
-    const rate =
-      tarifOverride.trim() !== ''
-        ? Number(tarifOverride) || 0
-        : selectedRatePlan?.tarifDasar || 0
-    const kamarTotal = rate * jumlahMalamPreview
-    const eb = extraBed ? Number(biayaExtraBed) || 0 : 0
-    const raw = kamarTotal + eb
-    const disc = diskonPct ? Math.round(raw * (Number(diskonPct) / 100)) : 0
-    return Math.max(0, raw - disc)
-  }, [tarifOverride, selectedRatePlan, jumlahMalamPreview, extraBed, biayaExtraBed, diskonPct])
+  const dateRangeLabel = useMemo(
+    () => formatRentangTanggalWib(tanggalCheckIn, tanggalCheckOut, jumlahMalamPreview),
+    [tanggalCheckIn, tanggalCheckOut, jumlahMalamPreview]
+  )
+
+  const pricePreviewQuery = useMemo(() => {
+    if (
+      !showCreateModal ||
+      !tanggalCheckIn ||
+      !tanggalCheckOut ||
+      jumlahMalamPreview < 1 ||
+      selectedRoomIds.length === 0
+    ) {
+      return null
+    }
+
+    const query = new URLSearchParams({
+      checkIn: tanggalCheckIn,
+      checkOut: tanggalCheckOut,
+      adults: jumlahDewasa,
+      children: jumlahAnak,
+      discount: diskonNominal.trim() || '0',
+    })
+    for (const id of selectedRoomIds) query.append('roomId', id)
+    return query.toString()
+  }, [
+    showCreateModal,
+    tanggalCheckIn,
+    tanggalCheckOut,
+    jumlahMalamPreview,
+    selectedRoomIds,
+    jumlahDewasa,
+    jumlahAnak,
+    diskonNominal,
+  ])
+  const pricePreview =
+    pricePreviewState?.query === pricePreviewQuery ? pricePreviewState.preview ?? null : null
+  const pricePreviewError =
+    pricePreviewState?.query === pricePreviewQuery ? pricePreviewState.error ?? '' : ''
+  const pricePreviewLoading = Boolean(pricePreviewQuery && !pricePreview && !pricePreviewError)
+
+  useEffect(() => {
+    if (!pricePreviewQuery) return
+
+    let cancelled = false
+    void fetch(`/api/reservasi/preview?${pricePreviewQuery}`)
+      .then(async (response) => {
+        const data = await response.json()
+        if (!response.ok) throw new Error(data.error || 'Gagal menghitung tarif reservasi')
+        if (!cancelled) {
+          setPricePreviewState({ query: pricePreviewQuery, preview: data as ReservationPricePreview })
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setPricePreviewState({
+            query: pricePreviewQuery,
+            error: error instanceof Error ? error.message : 'Gagal menghitung tarif reservasi',
+          })
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [pricePreviewQuery])
+
+  async function selectExistingGuest(result: GuestSearchResult) {
+    setGuestDetailLoading(true)
+    setFormError('')
+    try {
+      const response = await fetch(`/api/tamu/${result.id}`)
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Gagal memuat data tamu lama')
+
+      const guest = data.guest as Guest
+      setSelectedGuest(guest)
+      setGuestName(guest.nama)
+      setGuestPhone(guest.telepon ?? '')
+      setGuestAlamat(guest.alamat ?? '')
+      setGuestNationality(guest.kewarganegaraan || 'Indonesia')
+      setGuestIdentityType(guest.jenisIdentitas || 'KTP')
+      setGuestIdentityNumber(guest.nomorIdentitas ?? '')
+      setSaveGuestForNextTime(false)
+      setDuplicateState(null)
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : 'Gagal memuat data tamu lama')
+    } finally {
+      setGuestDetailLoading(false)
+    }
+  }
+
+  function clearExistingGuest() {
+    setSelectedGuest(null)
+    setGuestName('')
+    setGuestPhone('')
+    setGuestAlamat('')
+    setGuestNationality('Indonesia')
+    setGuestIdentityType('KTP')
+    setGuestIdentityNumber('')
+    setSaveGuestForNextTime(false)
+  }
 
   async function handleCreateSubmit(e: React.FormEvent) {
     e.preventDefault()
     setFormError('')
 
-    if (!guestId) {
-      setFormError('Silakan pilih tamu terlebih dahulu.')
+    if (!selectedGuest && !guestName.trim()) {
+      setFormError('Nama tamu wajib diisi.')
       return
     }
-    const addressCheck = validateGuestAddress(guestAlamat, { required: isWalkIn })
+    const addressCheck = validateGuestAddress(guestAlamat, { required: true })
     if (!addressCheck.valid) {
       setFormError(addressCheck.error)
       return
@@ -451,16 +599,25 @@ export default function ReservasiPage() {
       setFormError('Tanggal check-out harus setelah tanggal check-in.')
       return
     }
-    if (isWalkIn && !roomId) {
-      setFormError('Kamar wajib dipilih untuk proses Walk-in Cepat.')
+    if (selectedRoomIds.length === 0) {
+      setFormError('Pilih setidaknya satu kamar untuk menghitung tarif reservasi.')
       return
     }
-    if (!ratePlanId && !tarifOverride) {
-      setFormError('Pilih Rate Plan atau isi tarif per malam.')
+    const discountAmount = Number(diskonNominal || 0)
+    if (!Number.isSafeInteger(discountAmount) || discountAmount < 0) {
+      setFormError('Nominal potongan harus berupa bilangan Rupiah bulat >= 0.')
       return
     }
-    if (Number(diskonPct) > 0 && !alasanDiskon.trim()) {
-      setFormError('Alasan diskon wajib diisi jika memberikan diskon.')
+    if (discountAmount > 0 && (alasanDiskon.trim().length < 3 || alasanDiskon.trim().length > 100)) {
+      setFormError('Alasan potongan wajib diisi antara 3–100 karakter.')
+      return
+    }
+    if (pricePreviewLoading || !pricePreview || pricePreviewError) {
+      setFormError(pricePreviewError || 'Tunggu sampai estimasi harga selesai dihitung.')
+      return
+    }
+    if (pricePreview.requiresFinancialKey) {
+      setFormError('Potongan di atas 20% perlu Kunci Keuangan')
       return
     }
 
@@ -468,23 +625,31 @@ export default function ReservasiPage() {
     try {
       const payload = {
         walkIn: isWalkIn,
-        guestId,
-        guestAlamat: addressCheck.value ?? undefined,
+        ...(selectedGuest
+          ? {
+              guestId: selectedGuest.id,
+              guestAlamat: addressCheck.value,
+            }
+          : {
+              guestData: {
+                nama: guestName.trim(),
+                alamat: addressCheck.value,
+                telepon: guestPhone.trim() || undefined,
+                kewarganegaraan: guestNationality.trim() || 'Indonesia',
+                jenisIdentitas: guestIdentityType || undefined,
+                nomorIdentitas: guestIdentityNumber.trim() || undefined,
+                tamuLangganan: saveGuestForNextTime,
+              },
+            }),
         roomId: roomId || undefined,
-        ratePlanId: ratePlanId || undefined,
-        tarifPerMalam: tarifOverride.trim() !== '' ? Number(tarifOverride) : undefined,
+        roomIds: selectedRoomIds,
         tanggalCheckIn,
         tanggalCheckOut,
-        jumlahDewasa: Number(jumlahDewasa) || 1,
-        jumlahAnak: Number(jumlahAnak) || 0,
+        jumlahDewasa: Number(jumlahDewasa),
+        jumlahAnak: Number(jumlahAnak),
         sumberBooking,
-        komisiOtaPct: isOtaBooking && komisiOtaPct ? Number(komisiOtaPct) : undefined,
-        diskonPct: diskonPct ? Number(diskonPct) : undefined,
-        alasanDiskon: diskonPct && Number(diskonPct) > 0 ? alasanDiskon.trim() : undefined,
-        extraBed,
-        biayaExtraBed: extraBed ? Number(biayaExtraBed) || 0 : undefined,
-        earlyCheckIn,
-        lateCheckOut,
+        diskonNominal: discountAmount,
+        alasanDiskon: discountAmount > 0 ? alasanDiskon.trim() : undefined,
         catatan: catatan.trim() || undefined,
       }
 
@@ -528,6 +693,20 @@ export default function ReservasiPage() {
       })
       const data = await res.json()
       if (!res.ok) {
+        if (
+          data.code === 'LATE_CHECKOUT_DECISION_REQUIRED' &&
+          payload.action === 'CHECK_OUT'
+        ) {
+          const target = reservations.find((reservation) => reservation.id === id)
+          if (target) {
+            setCheckOutTarget(target)
+            setCheckOutPaymentMethod('TUNAI')
+            setCheckOutDecision('CHARGE')
+            setCheckOutWaiverReason('')
+            setCheckOutModalError('Pilih tindakan biaya late check-out setelah pukul 12:00 WIB.')
+            return false
+          }
+        }
         setError(data.error || 'Gagal memproses aksi reservasi')
         return false
       }
@@ -540,6 +719,56 @@ export default function ReservasiPage() {
     } finally {
       setActionLoading(false)
     }
+  }
+
+  function requestCheckOut(target: Reservation, closeDetail = false) {
+    if (closeDetail) setSelectedBlock(null)
+    if (isAfterNoonWib(new Date())) {
+      setCheckOutTarget(target)
+      setCheckOutPaymentMethod('TUNAI')
+      setCheckOutDecision('CHARGE')
+      setCheckOutWaiverReason('')
+      setCheckOutModalError('')
+      return
+    }
+
+    const balanceInfo =
+      target.folio && target.folio.balance > 0
+        ? `\n\nPerhatian: Sisa tagihan folio masih ${formatRupiah(target.folio.balance)}.`
+        : ''
+    if (
+      window.confirm(
+        `Proses Check-out untuk ${target.guest?.nama} (Kamar ${
+          target.room?.nomor || '-'
+        })?${balanceInfo}`
+      )
+    ) {
+      void performReservationAction(
+        target.id,
+        { action: 'CHECK_OUT' },
+        `Check-out berhasil untuk ${target.kodeBooking}`
+      )
+    }
+  }
+
+  async function submitLateCheckOut() {
+    if (!checkOutTarget) return
+    setCheckOutModalError('')
+    if (checkOutDecision === 'WAIVE' && !checkOutWaiverReason.trim()) {
+      setCheckOutModalError('Alasan pembebasan biaya wajib diisi.')
+      return
+    }
+    const ok = await performReservationAction(
+      checkOutTarget.id,
+      {
+        action: 'CHECK_OUT',
+        lateCheckOutDecision: checkOutDecision,
+        paymentMetode: checkOutPaymentMethod,
+        alasan: checkOutDecision === 'WAIVE' ? checkOutWaiverReason.trim() : undefined,
+      },
+      `Check-out berhasil untuk ${checkOutTarget.kodeBooking}`
+    )
+    if (ok) setCheckOutTarget(null)
   }
 
   // Tab counts & filtered list
@@ -752,7 +981,9 @@ export default function ReservasiPage() {
                     <th className="px-4 py-3">Tamu</th>
                     <th className="px-4 py-3">Kamar</th>
                     <th className="px-4 py-3">Jadwal Menginap</th>
-                    <th className="px-4 py-3 text-right">Total</th>
+                    <th className="px-4 py-3 text-right">
+                      {financialUnlocked ? 'Total' : 'Dibayar / Sisa'}
+                    </th>
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3 text-right">Aksi</th>
                   </tr>
@@ -766,24 +997,6 @@ export default function ReservasiPage() {
                         </div>
                         <div className="text-xs text-slate-500 mt-0.5">
                           {getSumberLabel(res.sumberBooking)}
-                          {res.komisiOtaPct ? ` (${res.komisiOtaPct}%)` : ''}
-                        </div>
-                        <div className="flex flex-wrap gap-1 mt-1">
-                          {res.extraBed && (
-                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-purple-50 text-purple-700 border border-purple-200">
-                              Extra Bed
-                            </span>
-                          )}
-                          {res.earlyCheckIn && (
-                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-sky-50 text-sky-700 border border-sky-200">
-                              Early CI
-                            </span>
-                          )}
-                          {res.lateCheckOut && (
-                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-amber-50 text-amber-700 border border-amber-200">
-                              Late CO
-                            </span>
-                          )}
                         </div>
                       </td>
                       <td className="px-4 py-3.5 align-top">
@@ -831,12 +1044,25 @@ export default function ReservasiPage() {
                         </div>
                       </td>
                       <td className="px-4 py-3.5 align-top text-right">
-                        <div className="font-semibold text-slate-900">
-                          {formatRupiah(res.totalKeseluruhan)}
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          {formatRupiah(res.tarifPerMalam)}/mlm
-                        </div>
+                        {financialUnlocked ? (
+                          <>
+                            <div className="font-semibold text-slate-900">
+                              {formatRupiah(res.totalKeseluruhan)}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {formatRupiah(res.tarifPerMalam)}/mlm
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="text-[11px] text-emerald-700">
+                              Dibayar: {formatRupiah(res.folio?.totalPayment ?? 0)}
+                            </div>
+                            <div className="text-[11px] font-semibold text-indigo-700">
+                              Sisa: {formatRupiah(res.folio?.balance ?? 0)}
+                            </div>
+                          </>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 align-top">
                         <span
@@ -906,27 +1132,7 @@ export default function ReservasiPage() {
                               <button
                                 type="button"
                                 disabled={actionLoading}
-                                onClick={() => {
-                                  const balanceInfo =
-                                    res.folio && res.folio.balance > 0
-                                      ? `\n\nPerhatian: Sisa tagihan folio masih ${formatRupiah(
-                                          res.folio.balance
-                                        )}.`
-                                      : ''
-                                  if (
-                                    window.confirm(
-                                      `Proses Check-out untuk ${res.guest?.nama} (Kamar ${
-                                        res.room?.nomor || '-'
-                                      })?${balanceInfo}`
-                                    )
-                                  ) {
-                                    performReservationAction(
-                                      res.id,
-                                      { action: 'CHECK_OUT' },
-                                      `Check-out berhasil untuk ${res.kodeBooking}`
-                                    )
-                                  }
-                                }}
+                                onClick={() => requestCheckOut(res)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-900 text-white transition cursor-pointer"
                               >
                                 <LogOut className="w-3.5 h-3.5" />
@@ -1168,24 +1374,24 @@ export default function ReservasiPage() {
 
       {/* Modal: Buat Reservasi / Walk-in */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-              <div className="flex items-center gap-2.5">
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
+          <div className="bg-white w-full h-[100dvh] sm:h-auto sm:max-h-[92vh] sm:rounded-2xl sm:max-w-6xl shadow-xl flex flex-col overflow-hidden">
+            <div className="shrink-0 px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-2.5 min-w-0">
                 {isWalkIn ? (
-                  <div className="p-2 rounded-lg bg-emerald-100 text-emerald-700">
+                  <div className="p-2 rounded-lg bg-emerald-100 text-emerald-700 shrink-0">
                     <Zap className="w-5 h-5" />
                   </div>
                 ) : (
-                  <div className="p-2 rounded-lg bg-indigo-100 text-indigo-700">
+                  <div className="p-2 rounded-lg bg-indigo-100 text-indigo-700 shrink-0">
                     <CalendarCheck className="w-5 h-5" />
                   </div>
                 )}
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900">
+                <div className="min-w-0">
+                  <h2 className="text-base sm:text-lg font-bold text-slate-900 truncate">
                     {isWalkIn ? 'Walk-in Cepat (Langsung Check-in)' : 'Buat Reservasi Baru'}
                   </h2>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-slate-500 truncate">
                     {isWalkIn
                       ? 'Tamu langsung masuk kamar dan biaya malam pertama dicatat ke folio'
                       : 'Cek ketersediaan kamar otomatis sesuai tanggal menginap'}
@@ -1195,381 +1401,547 @@ export default function ReservasiPage() {
               <button
                 type="button"
                 onClick={() => setShowCreateModal(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 cursor-pointer"
+                aria-label="Tutup form reservasi"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
-              {formError && (
-                <div className="flex items-center gap-2 p-3 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{formError}</span>
-                </div>
-              )}
+            <form onSubmit={handleCreateSubmit} className="flex-1 min-h-0 flex flex-col">
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
+                {formError && (
+                  <div className="flex items-center gap-2 p-3 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{formError}</span>
+                  </div>
+                )}
 
-              {/* Tamu Selection */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-sm font-semibold text-slate-800">
-                    Data Tamu <span className="text-red-500">*</span>
-                  </label>
-                  <Link
-                    href="/tamu"
-                    className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800"
-                  >
-                    <UserPlus className="w-3.5 h-3.5" />
-                    <span>Kelola / Tambah Tamu Baru</span>
-                  </Link>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    value={guestSearch}
-                    onChange={(e) => setGuestSearch(e.target.value)}
-                    placeholder="Filter nama / telepon tamu..."
-                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                  <select
-                    required
-                    value={guestId}
-                    onChange={(e) => {
-                      const nextId = e.target.value
-                      setGuestId(nextId)
-                      const found = guests.find((g) => g.id === nextId)
-                      setGuestAlamat(found?.alamat ?? '')
-                    }}
-                    className="px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-                  >
-                    <option value="">-- Pilih Tamu ({filteredGuests.length}) --</option>
-                    {filteredGuests.map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.nama} {g.telepon ? `(${g.telepon})` : ''}{' '}
-                        {g.flagVip ? '[VIP]' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {guestId && (
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="block text-xs font-semibold text-slate-700">
-                        Alamat Tamu {isWalkIn && <span className="text-red-500">*</span>}
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-4 items-start">
+                  {/* Kolom 1: Data Tamu */}
+                  <section className="md:col-span-1 lg:col-span-4 min-w-0 space-y-3 rounded-xl border border-slate-200 p-4 bg-white">
+                    <h3 className="text-sm font-semibold text-slate-800 border-b border-slate-100 pb-2">
+                      1. Data Tamu
+                    </h3>
+                    <div>
+                      <label htmlFor="old-guest-search" className="mb-1 block text-xs font-semibold text-slate-700">
+                        Tamu lama (nama / telepon)
                       </label>
-                      <span className="text-[11px] text-slate-400">
-                        {guestAlamat.length}/{MAX_GUEST_ADDRESS_LENGTH}
-                      </span>
+                      <input
+                        id="old-guest-search"
+                        type="search"
+                        value={oldGuestSearch}
+                        maxLength={100}
+                        autoComplete="off"
+                        onChange={(event) => setOldGuestSearch(event.target.value)}
+                        placeholder="Masukkan minimal 3 karakter"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        Pencarian hanya menampilkan tamu langganan; nomor telepon disamarkan.
+                      </p>
+                      {oldGuestSearchLoading && (
+                        <p className="mt-2 text-xs text-slate-500" aria-live="polite">Mencari tamu lama...</p>
+                      )}
+                      {oldGuestSearchError && (
+                        <p className="mt-2 text-xs text-red-700" role="status">{oldGuestSearchError}</p>
+                      )}
+                      {oldGuestSearchResults.length > 0 && (
+                        <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-2">
+                          {oldGuestSearchResults.map((result) => (
+                            <li key={result.id}>
+                              <button
+                                type="button"
+                                disabled={guestDetailLoading}
+                                onClick={() => void selectExistingGuest(result)}
+                                className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-indigo-50 disabled:opacity-50"
+                              >
+                                <span className="font-medium text-slate-800 truncate">{result.nama}</span>
+                                <span className="text-slate-600 shrink-0">{result.telepon ?? 'Tanpa telp'}</span>
+                                <span className="text-slate-500 shrink-0">
+                                  {result.lastStay ? formatTanggalPendek(result.lastStay) : 'Baru'}
+                                </span>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {guestSearchQuery.length >= 3 &&
+                        !oldGuestSearchLoading &&
+                        !oldGuestSearchError &&
+                        oldGuestSearchResults.length === 0 && (
+                          <p className="mt-2 text-xs text-slate-500">Tidak ada tamu langganan yang cocok.</p>
+                        )}
                     </div>
-                    <input
-                      type="text"
-                      required={isWalkIn}
-                      maxLength={MAX_GUEST_ADDRESS_LENGTH}
-                      value={guestAlamat}
-                      onChange={(e) =>
-                        setGuestAlamat(e.target.value.replace(/[\r\n]+/g, ' '))
-                      }
-                      placeholder="Alamat lengkap tamu (satu baris, maks. 200 karakter)"
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-                )}
 
-                {selectedGuest?.flagBlacklist && (
-                  <div className="p-2.5 text-xs text-red-800 bg-red-50 border border-red-200 rounded-lg">
-                    Peringatan: Tamu ini memiliki status <strong>BLACKLIST</strong>.
-                  </div>
-                )}
-              </div>
-
-              {/* Tanggal Check-In & Check-Out */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Tanggal Check-In <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={tanggalCheckIn}
-                    onChange={(e) => setTanggalCheckIn(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Tanggal Check-Out <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={tanggalCheckOut}
-                    onChange={(e) => setTanggalCheckOut(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-                <div className="flex flex-col justify-end">
-                  <div className="px-3 py-2 bg-slate-100 rounded-lg text-sm font-semibold text-slate-800 text-center">
-                    {jumlahMalamPreview} Malam
-                  </div>
-                </div>
-              </div>
-
-              {/* Pilih Kamar & Rate Plan */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Pilih Kamar {isWalkIn && <span className="text-red-500">*</span>}
-                    {checkingAvailability && (
-                      <span className="ml-1.5 text-indigo-600 font-normal">
-                        (Mengecek...)
-                      </span>
+                    {selectedGuest && (
+                      <div className="flex items-center justify-between gap-2 rounded-lg bg-indigo-50 px-3 py-2 text-xs text-indigo-900">
+                        <span className="truncate">Tamu lama dipilih: <strong>{selectedGuest.nama}</strong></span>
+                        <button
+                          type="button"
+                          onClick={clearExistingGuest}
+                          className="font-medium underline shrink-0"
+                        >
+                          Input tamu baru
+                        </button>
+                      </div>
                     )}
-                  </label>
-                  <select
-                    required={isWalkIn}
-                    value={roomId}
-                    onChange={(e) => setRoomId(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-                  >
-                    <option value="">
-                      {isWalkIn ? '-- Pilih Kamar Tersedia --' : '-- Pilih Kamar (Opsional) --'}
-                    </option>
-                    {availableRooms.map((rm) => (
-                      <option key={rm.id} value={rm.id}>
-                        Kamar {rm.nomor} &ndash; {rm.roomType?.nama || 'Standar'}
-                        {rm.lantai ? ` (Lt. ${rm.lantai})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    {availableRooms.length} kamar tersedia pada rentang tanggal ini.
-                  </p>
-                </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Rate Plan <span className="text-red-500">*</span>
-                  </label>
-                  <select
-                    value={ratePlanId}
-                    onChange={(e) => setRatePlanId(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-                  >
-                    <option value="">-- Pilih Rate Plan --</option>
-                    {filteredRatePlans.map((rp) => (
-                      <option key={rp.id} value={rp.id}>
-                        {rp.nama} ({rp.roomType?.nama}) &ndash; {formatRupiah(rp.tarifDasar)}
-                      </option>
-                    ))}
-                  </select>
+                    {!selectedGuest && duplicateHint && (
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                        <span>Tamu serupa: <strong>{duplicateHint.nama}</strong> · {duplicateHint.telepon}</span>
+                        <button
+                          type="button"
+                          onClick={() => void selectExistingGuest(duplicateHint)}
+                          className="shrink-0 font-semibold underline"
+                        >
+                          Gunakan
+                        </button>
+                      </div>
+                    )}
+                    {!selectedGuest && duplicateHintError && (
+                      <p className="text-xs text-amber-800" role="status">{duplicateHintError}</p>
+                    )}
+
+                    <div>
+                      <label htmlFor="guest-name" className="mb-1 block text-xs font-semibold text-slate-700">
+                        Nama tamu <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        id="guest-name"
+                        type="text"
+                        required
+                        value={guestName}
+                        readOnly={Boolean(selectedGuest)}
+                        onChange={(event) => setGuestName(event.target.value)}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 read-only:bg-slate-50"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="mb-1 flex items-center justify-between">
+                        <label htmlFor="guest-address" className="text-xs font-semibold text-slate-700">
+                          Alamat <span className="text-red-500">*</span>
+                        </label>
+                        <span className="text-[11px] text-slate-400">
+                          {guestAlamat.length}/{MAX_GUEST_ADDRESS_LENGTH}
+                        </span>
+                      </div>
+                      <input
+                        id="guest-address"
+                        type="text"
+                        required
+                        maxLength={MAX_GUEST_ADDRESS_LENGTH}
+                        value={guestAlamat}
+                        onChange={(event) => setGuestAlamat(event.target.value.replace(/[\r\n]+/g, ' '))}
+                        placeholder="Alamat satu baris"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label htmlFor="guest-phone" className="mb-1 block text-xs font-semibold text-slate-700">
+                          Telepon
+                        </label>
+                        <input
+                          id="guest-phone"
+                          type="tel"
+                          value={guestPhone}
+                          readOnly={Boolean(selectedGuest)}
+                          onChange={(event) => setGuestPhone(event.target.value)}
+                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 read-only:bg-slate-50"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="guest-nationality" className="mb-1 block text-xs font-semibold text-slate-700">
+                          Kewarganegaraan
+                        </label>
+                        <input
+                          id="guest-nationality"
+                          type="text"
+                          required
+                          value={guestNationality}
+                          readOnly={Boolean(selectedGuest)}
+                          onChange={(event) => setGuestNationality(event.target.value)}
+                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 read-only:bg-slate-50"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                      <div className="sm:col-span-5">
+                        <label htmlFor="guest-identity-type" className="mb-1 block text-xs font-semibold text-slate-700">
+                          Jenis identitas
+                        </label>
+                        <select
+                          id="guest-identity-type"
+                          value={guestIdentityType}
+                          disabled={Boolean(selectedGuest)}
+                          onChange={(event) => setGuestIdentityType(event.target.value)}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm disabled:bg-slate-50"
+                        >
+                          <option value="KTP">KTP</option>
+                          <option value="PASPOR">Paspor</option>
+                          <option value="SIM">SIM</option>
+                        </select>
+                      </div>
+                      <div className="sm:col-span-7">
+                        <label htmlFor="guest-identity-number" className="mb-1 block text-xs font-semibold text-slate-700">
+                          Nomor identitas
+                        </label>
+                        <input
+                          id="guest-identity-number"
+                          type="password"
+                          autoComplete="off"
+                          value={guestIdentityNumber}
+                          readOnly={Boolean(selectedGuest)}
+                          onChange={(event) => setGuestIdentityNumber(event.target.value)}
+                          placeholder={selectedGuest ? 'Sudah tercatat (tersamarkan)' : ''}
+                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 read-only:bg-slate-50"
+                        />
+                      </div>
+                    </div>
+
+                    {!selectedGuest && (
+                      <div className="rounded-lg bg-slate-50 p-3">
+                        <label className="flex items-start gap-2 text-xs sm:text-sm font-medium text-slate-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={saveGuestForNextTime}
+                            onChange={(event) => setSaveGuestForNextTime(event.target.checked)}
+                            className="mt-0.5 shrink-0"
+                          />
+                          <span>Simpan data tamu untuk check-in berikutnya (tamu langganan)</span>
+                        </label>
+                        <p className="ml-6 mt-1 text-[11px] text-slate-600">
+                          Tanyakan persetujuan tamu. Jika tidak dicentang, data tetap tercatat di buku tamu kunjungan ini, tetapi tidak muncul di pencarian tamu lama.
+                        </p>
+                      </div>
+                    )}
+
+                    {selectedGuest?.flagBlacklist && (
+                      <div className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-800">
+                        Peringatan: Tamu ini memiliki status <strong>BLACKLIST</strong>.
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Kolom 2: Menginap & Kamar */}
+                  <section className="md:col-span-1 lg:col-span-4 min-w-0 space-y-3 rounded-xl border border-slate-200 p-4 bg-white">
+                    <h3 className="text-sm font-semibold text-slate-800 border-b border-slate-100 pb-2">
+                      2. Tanggal &amp; Kamar
+                    </h3>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                      <div className="sm:col-span-5">
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Check-In <span className="text-red-500">*</span>
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={tanggalCheckIn}
+                          onChange={(e) => {
+                            const nextCheckIn = e.target.value
+                            setTanggalCheckIn(nextCheckIn)
+                            if (!nextCheckIn || !tanggalCheckOut || tanggalCheckOut <= nextCheckIn) {
+                              setAvailableRooms([])
+                              setCheckingAvailability(false)
+                            } else {
+                              setCheckingAvailability(true)
+                            }
+                          }}
+                          className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div className="sm:col-span-5">
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Check-Out <span className="text-red-500">*</span>
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={tanggalCheckOut}
+                          onChange={(e) => {
+                            const nextCheckOut = e.target.value
+                            setTanggalCheckOut(nextCheckOut)
+                            if (!tanggalCheckIn || !nextCheckOut || nextCheckOut <= tanggalCheckIn) {
+                              setAvailableRooms([])
+                              setCheckingAvailability(false)
+                            } else {
+                              setCheckingAvailability(true)
+                            }
+                          }}
+                          className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <div className="px-2 py-2 bg-slate-100 rounded-lg text-xs font-semibold text-slate-800 text-center whitespace-nowrap">
+                          {jumlahMalamPreview} Mlm
+                        </div>
+                      </div>
+                      {dateRangeLabel && (
+                        <p className="sm:col-span-12 -mt-0.5 text-xs text-slate-600">
+                          {dateRangeLabel}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Pilih Kamar <span className="text-red-500">*</span>
+                        {checkingAvailability && (
+                          <span className="ml-1.5 text-indigo-600 font-normal">
+                            (Mengecek...)
+                          </span>
+                        )}
+                      </label>
+                      <select
+                        required
+                        value={roomId}
+                        onChange={(e) => setRoomId(e.target.value)}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                      >
+                        <option value="">
+                          {isWalkIn ? '-- Pilih Kamar Tersedia --' : '-- Pilih Kamar --'}
+                        </option>
+                        {availableRooms.map((rm) => (
+                          <option key={rm.id} value={rm.id}>
+                            Kamar {rm.nomor} &ndash; {rm.roomType?.nama || 'Standar'}
+                            {rm.lantai ? ` (Lt. ${rm.lantai})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        {availableRooms.length} kamar tersedia. Pilih beberapa kamar untuk satu
+                        kunjungan bila diperlukan.
+                      </p>
+                      {availableRooms.some((room) => room.id !== roomId) && (
+                        <fieldset className="mt-2 max-h-40 overflow-y-auto rounded-lg border border-slate-200 p-2">
+                          <legend className="px-1 text-[11px] font-medium text-slate-600">
+                            Kamar tambahan
+                          </legend>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            {availableRooms
+                              .filter((room) => room.id !== roomId)
+                              .map((room) => (
+                                <label
+                                  key={room.id}
+                                  className="flex items-center gap-2 rounded px-1.5 py-1 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={additionalRoomIds.includes(room.id)}
+                                    onChange={(event) =>
+                                      setAdditionalRoomIds((current) =>
+                                        event.target.checked
+                                          ? [...current, room.id]
+                                          : current.filter((id) => id !== room.id)
+                                      )
+                                    }
+                                    className="rounded border-slate-300 text-indigo-600 shrink-0"
+                                  />
+                                  <span className="truncate">
+                                    Kmr {room.nomor} · {room.roomType?.nama || 'Standar'}
+                                  </span>
+                                </label>
+                              ))}
+                          </div>
+                        </fieldset>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5">
+                      <div className="col-span-2 sm:col-span-6">
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Sumber Booking
+                        </label>
+                        <select
+                          value={sumberBooking}
+                          onChange={(e) => setSumberBooking(e.target.value)}
+                          className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                        >
+                          {SUMBER_BOOKING_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="col-span-1 sm:col-span-3">
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Dewasa</label>
+                        <input
+                          type="number"
+                          min="1"
+                          value={jumlahDewasa}
+                          onChange={(e) => setJumlahDewasa(e.target.value)}
+                          className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div className="col-span-1 sm:col-span-3">
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Anak</label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={jumlahAnak}
+                          onChange={(e) => setJumlahAnak(e.target.value)}
+                          className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Catatan Reservasi
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={catatan}
+                        onChange={(e) => setCatatan(e.target.value)}
+                        placeholder="Permintaan khusus tamu..."
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                  </section>
+
+                  {/* Kolom 3: Potongan & Rincian Harga */}
+                  <section className="md:col-span-2 lg:col-span-4 min-w-0 space-y-3 rounded-xl border border-slate-200 p-4 bg-slate-50/70 lg:sticky lg:top-0">
+                    <h3 className="text-sm font-semibold text-slate-800 border-b border-slate-200 pb-2">
+                      3. Potongan &amp; Rincian Harga
+                    </h3>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Potongan harga (opsional) · Rp
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={diskonNominal}
+                          onChange={(e) => setDiskonNominal(e.target.value)}
+                          placeholder="0"
+                          className="w-full px-3 py-2 text-sm border border-slate-300 bg-white rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Alasan potongan {Number(diskonNominal) > 0 && <span className="text-red-500">*</span>}
+                        </label>
+                        <input
+                          type="text"
+                          required={Number(diskonNominal) > 0}
+                          minLength={3}
+                          maxLength={100}
+                          value={alasanDiskon}
+                          onChange={(e) => setAlasanDiskon(e.target.value)}
+                          placeholder="3–100 karakter"
+                          className="w-full px-3 py-2 text-sm border border-slate-300 bg-white rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Server-calculated price preview */}
+                    <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-2.5" aria-live="polite">
+                      <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                        Rincian harga menginap
+                      </h4>
+                      {pricePreviewLoading && (
+                        <p className="text-xs text-slate-500">Menghitung tarif...</p>
+                      )}
+                      {pricePreviewError && (
+                        <p className="text-sm text-red-700">{pricePreviewError}</p>
+                      )}
+                      {!pricePreviewLoading && !pricePreviewError && selectedRoomIds.length === 0 && (
+                        <p className="text-xs text-slate-500">Pilih kamar untuk melihat estimasi harga.</p>
+                      )}
+                      {pricePreview && (
+                        <>
+                          <div className="divide-y divide-slate-200">
+                            {pricePreview.rooms.map((item) => (
+                              <div key={item.roomId} className="py-1.5 text-sm">
+                                <div className="font-medium text-slate-800">
+                                  Kamar {item.roomNumber} · {item.roomTypeName}
+                                </div>
+                                <div className="flex justify-between gap-3 text-xs text-slate-600">
+                                  <span>Tarif {formatRupiah(item.ratePerNight)} × {item.nights} malam</span>
+                                  <span>{formatRupiah(item.subtotal)}</span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                          <dl className="space-y-1 border-t border-slate-200 pt-2 text-sm">
+                            <div className="flex justify-between gap-3">
+                              <dt className="text-slate-600">Subtotal</dt>
+                              <dd>{formatRupiah(pricePreview.subtotal)}</dd>
+                            </div>
+                            <div className="flex justify-between gap-3 text-rose-700">
+                              <dt>Potongan harga</dt>
+                              <dd>-{formatRupiah(pricePreview.discount)}</dd>
+                            </div>
+                            <div className="flex justify-between gap-3 border-t border-slate-200 pt-2 font-bold text-indigo-700">
+                              <dt>TOTAL AKHIR</dt>
+                              <dd>{formatRupiah(pricePreview.total)}</dd>
+                            </div>
+                          </dl>
+                          {pricePreview.requiresFinancialKey && (
+                            <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                              Potongan di atas 20% perlu Kunci Keuangan
+                            </p>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </section>
                 </div>
               </div>
 
-              {/* Sumber Booking, Komisi OTA, Tarif Override */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Sumber Booking
-                  </label>
-                  <select
-                    value={sumberBooking}
-                    onChange={(e) => setSumberBooking(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-                  >
-                    {SUMBER_BOOKING_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+              {/* Sticky Footer Action Bar */}
+              <div className="shrink-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 px-4 sm:px-6 py-3 border-t border-slate-200 bg-slate-50">
+                <div className="flex items-center justify-between sm:justify-start gap-3 text-sm">
+                  <span className="text-xs text-slate-500">
+                    {selectedRoomIds.length} kamar · {jumlahMalamPreview} malam
+                  </span>
+                  {pricePreview ? (
+                    <span className="font-bold text-indigo-700">
+                      Total: {formatRupiah(pricePreview.total)}
+                    </span>
+                  ) : pricePreviewLoading ? (
+                    <span className="text-xs text-slate-500">Menghitung tarif...</span>
+                  ) : null}
                 </div>
-
-                {isOtaBooking && (
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Komisi OTA (%)
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      max="100"
-                      step="0.5"
-                      value={komisiOtaPct}
-                      onChange={(e) => setKomisiOtaPct(e.target.value)}
-                      placeholder="Contoh: 15"
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-                )}
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Override Tarif/Malam (Rp)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={tarifOverride}
-                    onChange={(e) => setTarifOverride(e.target.value)}
-                    placeholder={
-                      selectedRatePlan
-                        ? `Default ${selectedRatePlan.tarifDasar}`
-                        : 'Opsional'
+                <div className="flex items-center justify-end gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateModal(false)}
+                    className="flex-1 sm:flex-none px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={
+                      submitting ||
+                      pricePreviewLoading ||
+                      Boolean(pricePreviewError) ||
+                      !pricePreview ||
+                      pricePreview.requiresFinancialKey
                     }
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
+                    className={`flex-1 sm:flex-none px-5 py-2 text-sm font-medium text-white rounded-lg shadow-xs transition cursor-pointer ${
+                      isWalkIn
+                        ? 'bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400'
+                        : 'bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400'
+                    }`}
+                  >
+                    {submitting
+                      ? 'Menyimpan...'
+                      : isWalkIn
+                        ? 'Simpan & Check-in Sekarang'
+                        : 'Simpan Reservasi'}
+                  </button>
                 </div>
-              </div>
-
-              {/* Diskon */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Diskon (%) (Opsional)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    step="1"
-                    value={diskonPct}
-                    onChange={(e) => setDiskonPct(e.target.value)}
-                    placeholder="0"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Alasan Diskon {Number(diskonPct) > 0 && <span className="text-red-500">*</span>}
-                  </label>
-                  <input
-                    type="text"
-                    required={Number(diskonPct) > 0}
-                    value={alasanDiskon}
-                    onChange={(e) => setAlasanDiskon(e.target.value)}
-                    placeholder="Contoh: Promo Member / Corporate Rate"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-              </div>
-
-              {/* Tamu Dewasa / Anak & Tambahan */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-center">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Dewasa</label>
-                  <input
-                    type="number"
-                    min="1"
-                    value={jumlahDewasa}
-                    onChange={(e) => setJumlahDewasa(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Anak</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={jumlahAnak}
-                    onChange={(e) => setJumlahAnak(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div className="col-span-2 flex flex-wrap gap-4 pt-4">
-                  <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={extraBed}
-                      onChange={(e) => setExtraBed(e.target.checked)}
-                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                    />
-                    <span>Extra Bed</span>
-                  </label>
-                  <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={earlyCheckIn}
-                      onChange={(e) => setEarlyCheckIn(e.target.checked)}
-                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                    />
-                    <span>Early Check-In</span>
-                  </label>
-                  <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={lateCheckOut}
-                      onChange={(e) => setLateCheckOut(e.target.checked)}
-                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                    />
-                    <span>Late Check-Out</span>
-                  </label>
-                </div>
-              </div>
-
-              {extraBed && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Biaya Extra Bed (Rp)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={biayaExtraBed}
-                    onChange={(e) => setBiayaExtraBed(e.target.value)}
-                    className="w-full sm:w-64 px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Catatan Reservasi
-                </label>
-                <textarea
-                  rows={2}
-                  value={catatan}
-                  onChange={(e) => setCatatan(e.target.value)}
-                  placeholder="Permintaan khusus tamu..."
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
-
-              {/* Estimasi Summary */}
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                <div className="text-xs text-slate-600">
-                  Estimasi Subtotal Sebelum Pajak &amp; Service Charge ({jumlahMalamPreview} malam)
-                </div>
-                <div className="text-lg font-bold text-indigo-700">
-                  {formatRupiah(estimasiSubtotal)}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => setShowCreateModal(false)}
-                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className={`px-5 py-2 text-sm font-medium text-white rounded-lg shadow-xs transition cursor-pointer ${
-                    isWalkIn
-                      ? 'bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400'
-                      : 'bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400'
-                  }`}
-                >
-                  {submitting
-                    ? 'Menyimpan...'
-                    : isWalkIn
-                      ? 'Simpan & Check-in Sekarang'
-                      : 'Simpan Reservasi'}
-                </button>
               </div>
             </form>
           </div>
@@ -1835,6 +2207,109 @@ export default function ReservasiPage() {
         </div>
       )}
 
+      {checkOutTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="late-checkout-title"
+            className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 shadow-xl"
+          >
+            <header>
+              <h2 id="late-checkout-title" className="text-lg font-bold text-slate-900">
+                Late check-out · Kamar {checkOutTarget.room?.nomor ?? '-'}
+              </h2>
+              <p className="mt-1 text-sm text-slate-600">
+                Check-out setelah pukul 12:00 WIB dikenakan biaya satu kali sebesar 10% tarif
+                kamar ({formatRupiah(Math.round(checkOutTarget.tarifPerMalam * 10 / 100))}).
+              </p>
+            </header>
+
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-semibold text-slate-800">
+                Tindakan biaya late check-out
+              </legend>
+              <label className="flex items-center gap-2 text-sm text-slate-700">
+                <input
+                  type="radio"
+                  name="late-checkout-decision"
+                  checked={checkOutDecision === 'CHARGE'}
+                  onChange={() => setCheckOutDecision('CHARGE')}
+                />
+                Catat biaya dan pembayaran
+              </label>
+              {financialUnlocked ? (
+                <label className="flex items-center gap-2 text-sm text-slate-700">
+                  <input
+                    type="radio"
+                    name="late-checkout-decision"
+                    checked={checkOutDecision === 'WAIVE'}
+                    onChange={() => setCheckOutDecision('WAIVE')}
+                  />
+                  Bebaskan biaya (memerlukan alasan)
+                </label>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  Pembebasan biaya tersedia setelah Kunci Keuangan dibuka.
+                </p>
+              )}
+            </fieldset>
+
+            {checkOutDecision === 'CHARGE' ? (
+              <label className="block space-y-1 text-sm font-medium text-slate-700">
+                Metode pembayaran
+                <select
+                  value={checkOutPaymentMethod}
+                  onChange={(event) => setCheckOutPaymentMethod(event.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                >
+                  {['TUNAI', 'TRANSFER', 'QRIS', 'KARTU_KREDIT', 'KARTU_DEBIT'].map((method) => (
+                    <option key={method} value={method}>
+                      {method.replace(/_/g, ' ')}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <label className="block space-y-1 text-sm font-medium text-slate-700">
+                Alasan pembebasan
+                <textarea
+                  value={checkOutWaiverReason}
+                  onChange={(event) => setCheckOutWaiverReason(event.target.value)}
+                  rows={3}
+                  maxLength={500}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                  required
+                />
+              </label>
+            )}
+
+            {checkOutModalError && (
+              <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
+                {checkOutModalError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCheckOutTarget(null)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => void submitLateCheckOut()}
+                className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-medium text-white hover:bg-slate-900 disabled:opacity-50"
+              >
+                {actionLoading ? 'Memproses...' : 'Selesaikan Check-out'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
       {/* Modal: Detail Booking Block from Tape Chart */}
       {selectedBlock && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
@@ -1881,12 +2356,25 @@ export default function ReservasiPage() {
                 <span className="text-slate-500">Check-Out</span>
                 <span>{formatTanggalPendek(selectedBlock.tanggalCheckOut)}</span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Total Tagihan</span>
-                <span className="font-semibold text-indigo-700">
-                  {formatRupiah(selectedBlock.totalKeseluruhan)}
-                </span>
-              </div>
+              {financialUnlocked ? (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Total Tagihan</span>
+                  <span className="font-semibold text-indigo-700">
+                    {formatRupiah(selectedBlock.totalKeseluruhan)}
+                  </span>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Dibayar</span>
+                    <span>{formatRupiah(selectedBlock.folio?.totalPayment ?? 0)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Sisa tagihan</span>
+                    <span>{formatRupiah(selectedBlock.folio?.balance ?? 0)}</span>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap justify-end gap-2 pt-2">
@@ -1919,23 +2407,7 @@ export default function ReservasiPage() {
               {selectedBlock.status === 'CHECKED_IN' && (
                 <button
                   type="button"
-                  onClick={async () => {
-                    const target = selectedBlock
-                    if (
-                      window.confirm(
-                        `Proses Check-out untuk ${target.guest?.nama} (Kamar ${
-                          target.room?.nomor || '-'
-                        })?`
-                      )
-                    ) {
-                      const ok = await performReservationAction(
-                        target.id,
-                        { action: 'CHECK_OUT' },
-                        `Check-out berhasil untuk ${target.kodeBooking}`
-                      )
-                      if (ok) setSelectedBlock(null)
-                    }
-                  }}
+                  onClick={() => requestCheckOut(selectedBlock, true)}
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-800 text-white hover:bg-slate-900 rounded-lg cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />

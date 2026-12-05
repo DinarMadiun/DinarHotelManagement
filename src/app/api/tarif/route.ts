@@ -3,6 +3,12 @@ import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
 import { createAuditLog } from '@/lib/audit'
 import { calculateTaxAndService } from '@/lib/calculations'
+import { requireSameOrigin } from '@/lib/csrf'
+import {
+  FINANCIAL_LOCKED_MESSAGE,
+  FINANCIAL_UNLOCK_COOKIE,
+  isFinancialUnlocked,
+} from '@/lib/financial-unlock'
 
 const ALLOWED_KELAS_MUSIM = ['NORMAL', 'WEEKEND', 'HIGH_SEASON', 'LIBUR'] as const
 const MAX_PREVIEW_NIGHTS = 366
@@ -184,9 +190,22 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const csrfError = requireSameOrigin(request)
+  if (csrfError) return csrfError
+
   try {
     const { user, error } = await authorizeApi('tarif.write')
     if (error) return error
+    const unlocked = await isFinancialUnlocked(
+      user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
+    if (!unlocked) {
+      return NextResponse.json(
+        { error: FINANCIAL_LOCKED_MESSAGE },
+        { status: 403 }
+      )
+    }
 
     const body = await request.json()
 

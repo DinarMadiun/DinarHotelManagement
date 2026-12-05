@@ -1,23 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { requireSameOrigin } from '@/lib/csrf'
 
-const JWT_SECRET = process.env.NEXTAUTH_SECRET || 'hotel-management-secret'
-
-// Routes yang bisa diakses tanpa login
+// Public routes accessible without authentication
 const PUBLIC_ROUTES = ['/login', '/api/auth/login']
 
-// Routes yang hanya bisa diakses role tertentu
-const ROLE_RESTRICTED: Record<string, string[]> = {
-  '/laporan': ['OWNER', 'MANAJER', 'ADMIN_KEUANGAN'],
-  '/users': ['OWNER', 'MANAJER'],
-  '/properti': ['OWNER', 'MANAJER'],
-  '/api/laporan': ['OWNER', 'MANAJER', 'ADMIN_KEUANGAN'],
-  '/api/users': ['OWNER', 'MANAJER'],
-}
+// Routes allowed while forced password change is pending
+const PASSWORD_CHANGE_ALLOWED_ROUTES = [
+  '/ganti-password',
+  '/api/auth/change-password',
+  '/api/auth/logout',
+  '/api/auth/me',
+]
 
 interface JwtPayload {
   id: string
   username: string
   role: string
+  sessionVersion: number
+  mustChangePassword?: boolean
   exp?: number
 }
 
@@ -59,7 +59,16 @@ async function verifyJwtHS256(token: string, secret: string): Promise<JwtPayload
 
     const payloadJson = new TextDecoder().decode(base64UrlToUint8Array(payloadB64))
     const payload = JSON.parse(payloadJson) as JwtPayload
-    if (payload.exp && Date.now() >= payload.exp * 1000) {
+    if (
+      typeof payload.id !== 'string' ||
+      typeof payload.username !== 'string' ||
+      payload.role !== 'STAFF' ||
+      !Number.isSafeInteger(payload.sessionVersion) ||
+      payload.sessionVersion < 0 ||
+      typeof payload.exp !== 'number' ||
+      Date.now() >= payload.exp * 1000 ||
+      (payload.mustChangePassword !== undefined && typeof payload.mustChangePassword !== 'boolean')
+    ) {
       return null
     }
     return payload
@@ -70,6 +79,11 @@ async function verifyJwtHS256(token: string, secret: string): Promise<JwtPayload
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl
+
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) {
+    const csrfError = requireSameOrigin(request)
+    if (csrfError) return csrfError
+  }
 
   // Allow public routes
   if (PUBLIC_ROUTES.some((route) => pathname.startsWith(route))) {
@@ -85,6 +99,18 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next()
   }
 
+  // Fail closed when NEXTAUTH_SECRET is unset (never fall back to a hardcoded secret)
+  const jwtSecret = process.env.NEXTAUTH_SECRET?.trim()
+  if (!jwtSecret) {
+    if (pathname.startsWith('/api/')) {
+      return NextResponse.json(
+        { error: 'Konfigurasi autentikasi server belum lengkap' },
+        { status: 500 }
+      )
+    }
+    return NextResponse.redirect(new URL('/login', request.url))
+  }
+
   // Get auth token from cookie
   const token = request.cookies.get('auth-token')?.value
 
@@ -97,8 +123,8 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(loginUrl)
   }
 
-  // Verify JWT (Edge-compatible Web Crypto HS256)
-  const user = await verifyJwtHS256(token, JWT_SECRET)
+  // The server/API auth resolver compares sessionVersion and aktif against the DB.
+  const user = await verifyJwtHS256(token, jwtSecret)
   if (!user) {
     if (pathname.startsWith('/api/')) {
       return NextResponse.json({ error: 'Token tidak valid' }, { status: 401 })
@@ -108,24 +134,27 @@ export async function middleware(request: NextRequest) {
     return response
   }
 
-  // Check role restrictions
-  for (const [route, allowedRoles] of Object.entries(ROLE_RESTRICTED)) {
-    if (pathname.startsWith(route)) {
-      if (!allowedRoles.includes(user.role)) {
-        if (pathname.startsWith('/api/')) {
-          return NextResponse.json({ error: 'Akses ditolak' }, { status: 403 })
-        }
-        const fallback = user.role === 'RESEPSIONIS' ? '/reservasi' : '/pengeluaran'
-        return NextResponse.redirect(new URL(fallback, request.url))
-      }
-      break
+  // Enforce forced password change for seeded default credentials
+  if (
+    user.mustChangePassword &&
+    !PASSWORD_CHANGE_ALLOWED_ROUTES.some((route) => pathname.startsWith(route))
+  ) {
+    if (pathname.startsWith('/api/')) {
+      return NextResponse.json(
+        {
+          error: 'Anda wajib mengganti password bawaan terlebih dahulu.',
+          code: 'PASSWORD_CHANGE_REQUIRED',
+        },
+        { status: 403 }
+      )
     }
+    return NextResponse.redirect(new URL('/ganti-password', request.url))
   }
 
   // Inject user info to request headers for downstream use
   const requestHeaders = new Headers(request.headers)
   requestHeaders.set('x-user-id', user.id)
-  requestHeaders.set('x-user-role', user.role)
+  requestHeaders.set('x-user-role', 'STAFF')
   requestHeaders.set('x-user-username', user.username)
 
   return NextResponse.next({ request: { headers: requestHeaders } })

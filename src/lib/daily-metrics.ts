@@ -1,5 +1,12 @@
 import { prisma } from './prisma'
 import { calculateDailyKPIs } from './calculations'
+import { calculateCashBasisSummary } from './cash-basis'
+import {
+  extractWibWallClock,
+  getUtcDateKey,
+  getWibBusinessDate,
+  getWibBusinessDayBounds,
+} from './wib-time'
 
 export interface DailyMetrics {
   tanggal: string
@@ -20,6 +27,7 @@ export interface DailyMetrics {
   labaOperasional: number
   labaKas: number
   uangMasuk: number
+  uangMasukByMethod: Record<string, number>
   uangKeluar: number
   posisiKas: number
 }
@@ -57,11 +65,13 @@ export function addDaysStr(dateStr: string, delta: number): string {
   return d.toISOString().slice(0, 10)
 }
 
-export function getDayBounds(dateStr: string): { dayStart: Date; dayEnd: Date } {
-  return {
-    dayStart: new Date(`${dateStr}T00:00:00.000Z`),
-    dayEnd: new Date(`${dateStr}T23:59:59.999Z`),
-  }
+export { getUtcDateKey }
+
+export function getDayBounds(
+  dateStr: string,
+  cutOffHariBisnis = '00:00'
+): { dayStart: Date; dayEnd: Date } {
+  return getWibBusinessDayBounds(dateStr, cutOffHariBisnis)
 }
 
 export function getMonthBounds(bulanStr: string): {
@@ -106,7 +116,15 @@ export function countRecurringOverlapDays(
  * Menghitung metrik bisnis harian (live) untuk satu tanggal (YYYY-MM-DD).
  */
 export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics> {
-  const { dayStart, dayEnd } = getDayBounds(dateStr)
+  const property = await prisma.property.findFirst({
+    select: {
+      cutOffHariBisnis: true,
+    },
+  })
+  const cutOffHariBisnis = property?.cutOffHariBisnis ?? '00:00'
+  const { dayStart, dayEnd } = getDayBounds(dateStr, cutOffHariBisnis)
+  const { dayStart: nightStart, dayEnd: nightEnd } = getWibBusinessDayBounds(dateStr, '00:00')
+  const dateKey = getUtcDateKey(dateStr)
 
   const [
     kamarTersedia,
@@ -126,8 +144,8 @@ export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics
     prisma.reservation.findMany({
       where: {
         status: { in: ['CHECKED_IN', 'CHECKED_OUT'] },
-        tanggalCheckIn: { lte: dayEnd },
-        tanggalCheckOut: { gt: dayEnd },
+        tanggalCheckIn: { lte: nightEnd },
+        tanggalCheckOut: { gt: nightEnd },
       },
       select: { id: true },
     }),
@@ -153,13 +171,14 @@ export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics
         categoryId: true,
         jenisBeban: true,
         nominal: true,
+        statusApproval: true,
       },
     }),
     prisma.recurringExpense.findMany({
       where: {
         aktif: true,
-        periodeAwal: { lte: dayEnd },
-        periodeAkhir: { gte: dayStart },
+        periodeAwal: { lte: nightEnd },
+        periodeAkhir: { gte: nightStart },
       },
       select: {
         alokasiHarian: true,
@@ -171,11 +190,11 @@ export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics
         metode: { not: 'DIBAYAR_OTA' },
         tanggal: { gte: dayStart, lte: dayEnd },
       },
-      select: { nominal: true },
+      select: { nominal: true, metode: true, isVoid: true },
     }),
     prisma.dailyClose.findFirst({
       where: {
-        tanggalBisnis: { lt: dayStart },
+        tanggalBisnis: { lt: dateKey },
         status: 'CLOSED',
       },
       orderBy: { tanggalBisnis: 'desc' },
@@ -190,16 +209,17 @@ export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics
   let totalServiceCharge = 0
 
   for (const c of charges) {
+    const nominal = Math.round(c.nominal)
     if (c.kategori === 'KAMAR') {
-      pendapatanKamar += c.nominal
+      pendapatanKamar += nominal
       if (c.folio?.reservationId) {
         soldReservationIds.add(c.folio.reservationId)
       }
     } else {
-      pendapatanLain += c.nominal
+      pendapatanLain += nominal
     }
-    totalPajak += c.pajak
-    totalServiceCharge += c.serviceCharge
+    totalPajak += Math.round(c.pajak)
+    totalServiceCharge += Math.round(c.serviceCharge)
   }
 
   const kamarTerjual = soldReservationIds.size
@@ -209,19 +229,23 @@ export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics
   let uangKeluar = 0
 
   for (const exp of approvedExpenses) {
-    uangKeluar += exp.nominal
+    const nominal = Math.round(exp.nominal)
+    uangKeluar += nominal
     if (exp.categoryId === 'ec-komisi-ota') {
-      komisiOta += exp.nominal
+      komisiOta += nominal
     } else if (exp.jenisBeban === 'OPERASIONAL') {
-      biayaOperasional += exp.nominal
+      biayaOperasional += nominal
     }
   }
 
-  const biayaAlokasi = Math.round(
-    activeRecurring.reduce((sum, rec) => sum + rec.alokasiHarian, 0)
+  const biayaAlokasi = activeRecurring.reduce(
+    (sum, rec) => sum + Math.round(rec.alokasiHarian),
+    0
   )
 
-  const uangMasuk = Math.round(payments.reduce((sum, p) => sum + p.nominal, 0))
+  const cashBasis = calculateCashBasisSummary(payments, approvedExpenses)
+  const uangMasuk = cashBasis.uangMasuk
+  uangKeluar = cashBasis.uangKeluar
 
   pendapatanKamar = Math.round(pendapatanKamar)
   pendapatanLain = Math.round(pendapatanLain)
@@ -243,7 +267,7 @@ export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics
     kamarTerjual,
   })
 
-  const posisiKas = Math.round((previousClose?.posisiKas ?? 0) + kpis.labaKas)
+  const posisiKas = Math.round(Math.round(previousClose?.posisiKas ?? 0) + kpis.labaKas)
 
   return {
     tanggal: dateStr,
@@ -264,6 +288,7 @@ export async function computeDailyMetrics(dateStr: string): Promise<DailyMetrics
     labaOperasional: kpis.labaOperasional,
     labaKas: kpis.labaKas,
     uangMasuk,
+    uangMasukByMethod: cashBasis.uangMasukByMethod,
     uangKeluar,
     posisiKas,
   }
@@ -276,8 +301,16 @@ export async function computePeriodMetrics(
   startStr: string,
   endStr: string
 ): Promise<PeriodMetrics> {
-  const { dayStart: rangeStart } = getDayBounds(startStr)
-  const { dayEnd: rangeEnd } = getDayBounds(endStr)
+  const property = await prisma.property.findFirst({
+    select: {
+      cutOffHariBisnis: true,
+    },
+  })
+  const cutOffHariBisnis = property?.cutOffHariBisnis ?? '00:00'
+  const { dayStart: rangeStart } = getDayBounds(startStr, cutOffHariBisnis)
+  const { dayEnd: rangeEnd } = getDayBounds(endStr, cutOffHariBisnis)
+  const { dayStart: nightRangeStart } = getWibBusinessDayBounds(startStr, '00:00')
+  const { dayEnd: nightRangeEnd } = getWibBusinessDayBounds(endStr, '00:00')
   const jumlahHari = countDaysInclusive(startStr, endStr)
 
   const [
@@ -297,8 +330,8 @@ export async function computePeriodMetrics(
     prisma.reservation.findMany({
       where: {
         status: { in: ['CHECKED_IN', 'CHECKED_OUT'] },
-        tanggalCheckIn: { lte: rangeEnd },
-        tanggalCheckOut: { gt: rangeStart },
+        tanggalCheckIn: { lte: nightRangeEnd },
+        tanggalCheckOut: { gt: nightRangeStart },
       },
       select: {
         id: true,
@@ -329,13 +362,14 @@ export async function computePeriodMetrics(
         categoryId: true,
         jenisBeban: true,
         nominal: true,
+        statusApproval: true,
       },
     }),
     prisma.recurringExpense.findMany({
       where: {
         aktif: true,
-        periodeAwal: { lte: rangeEnd },
-        periodeAkhir: { gte: rangeStart },
+        periodeAwal: { lte: nightRangeEnd },
+        periodeAkhir: { gte: nightRangeStart },
       },
       select: {
         periodeAwal: true,
@@ -349,7 +383,7 @@ export async function computePeriodMetrics(
         metode: { not: 'DIBAYAR_OTA' },
         tanggal: { gte: rangeStart, lte: rangeEnd },
       },
-      select: { nominal: true },
+      select: { nominal: true, metode: true, isVoid: true },
     }),
   ])
 
@@ -358,11 +392,11 @@ export async function computePeriodMetrics(
   // Hitung room-nights terjual per tanggal (deduplikasi reservasi & FolioCharge KAMAR per hari)
   const soldRoomNights = new Set<string>()
   for (const res of reservations) {
-    const ciStr = res.tanggalCheckIn.toISOString().slice(0, 10)
+    const ciStr = extractWibWallClock(res.tanggalCheckIn).dateStr
     // Checkout day tidak dihitung malam menginap kecuali tanggalCheckOut > dayEnd
     let cursor = ciStr > startStr ? ciStr : startStr
     while (cursor <= endStr) {
-      const { dayEnd } = getDayBounds(cursor)
+      const { dayEnd } = getWibBusinessDayBounds(cursor, '00:00')
       if (res.tanggalCheckIn <= dayEnd && res.tanggalCheckOut > dayEnd) {
         soldRoomNights.add(`${cursor}:${res.id}`)
       }
@@ -376,17 +410,18 @@ export async function computePeriodMetrics(
   let totalServiceCharge = 0
 
   for (const c of charges) {
+    const nominal = Math.round(c.nominal)
     if (c.kategori === 'KAMAR') {
-      pendapatanKamar += c.nominal
+      pendapatanKamar += nominal
       if (c.folio?.reservationId) {
-        const chargeDate = c.tanggal.toISOString().slice(0, 10)
+        const chargeDate = getWibBusinessDate(c.tanggal, cutOffHariBisnis)
         soldRoomNights.add(`${chargeDate}:${c.folio.reservationId}`)
       }
     } else {
-      pendapatanLain += c.nominal
+      pendapatanLain += nominal
     }
-    totalPajak += c.pajak
-    totalServiceCharge += c.serviceCharge
+    totalPajak += Math.round(c.pajak)
+    totalServiceCharge += Math.round(c.serviceCharge)
   }
 
   const kamarTerjual = soldRoomNights.size
@@ -397,13 +432,14 @@ export async function computePeriodMetrics(
   let uangKeluar = 0
 
   for (const exp of approvedExpenses) {
-    uangKeluar += exp.nominal
+    const nominal = Math.round(exp.nominal)
+    uangKeluar += nominal
     if (exp.categoryId === 'ec-komisi-ota') {
-      komisiOta += exp.nominal
+      komisiOta += nominal
     } else if (exp.jenisBeban === 'OPERASIONAL') {
-      biayaOperasional += exp.nominal
+      biayaOperasional += nominal
     } else if (exp.jenisBeban === 'INVESTASI') {
-      biayaInvestasi += exp.nominal
+      biayaInvestasi += nominal
     }
   }
 
@@ -415,10 +451,12 @@ export async function computePeriodMetrics(
       startStr,
       endStr
     )
-    biayaAlokasi += rec.alokasiHarian * overlapDays
+    biayaAlokasi += Math.round(rec.alokasiHarian * overlapDays)
   }
 
-  const uangMasuk = Math.round(payments.reduce((sum, p) => sum + p.nominal, 0))
+  const cashBasis = calculateCashBasisSummary(payments, approvedExpenses)
+  const uangMasuk = cashBasis.uangMasuk
+  uangKeluar = cashBasis.uangKeluar
 
   pendapatanKamar = Math.round(pendapatanKamar)
   pendapatanLain = Math.round(pendapatanLain)
@@ -465,6 +503,7 @@ export async function computePeriodMetrics(
     labaOperasional: kpis.labaOperasional,
     labaKas: kpis.labaKas,
     uangMasuk,
+    uangMasukByMethod: cashBasis.uangMasukByMethod,
     uangKeluar,
     posisiKas: kpis.labaKas,
   }

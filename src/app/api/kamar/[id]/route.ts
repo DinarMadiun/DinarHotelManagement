@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
 import { createAuditLog } from '@/lib/audit'
+import { requireSameOrigin } from '@/lib/csrf'
+import { projectRoomResponse } from '@/lib/financial-fields'
+import {
+  FINANCIAL_UNLOCK_COOKIE,
+  isFinancialUnlocked,
+} from '@/lib/financial-unlock'
 
 const VALID_ROOM_STATUSES = ['TERSEDIA', 'TERISI', 'OUT_OF_ORDER', 'MAINTENANCE']
 
@@ -19,9 +25,16 @@ export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const csrfError = requireSameOrigin(request)
+  if (csrfError) return csrfError
+
   try {
     const auth = await authorizeApi('kamar.write')
     if (auth.error) return auth.error
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
 
     const { id } = await params
     const body = await request.json()
@@ -112,7 +125,9 @@ export async function PUT(
         keterangan: `Memperbarui tipe kamar: ${updated.nama}`,
       })
 
-      return NextResponse.json({ roomType: updated })
+      return NextResponse.json(
+        projectRoomResponse({ roomType: updated }, unlocked)
+      )
     }
 
     const existing = await prisma.room.findUnique({ where: { id } })
@@ -222,7 +237,7 @@ export async function PUT(
       keterangan: `Memperbarui kamar nomor ${updated.nomor}`,
     })
 
-    return NextResponse.json({ room: updated })
+    return NextResponse.json(projectRoomResponse({ room: updated }, unlocked))
   } catch (err) {
     return handleApiError(err, 'PUT /api/kamar/[id]')
   }

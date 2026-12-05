@@ -1,8 +1,9 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Moon, Lock, Unlock, AlertTriangle, CheckCircle2 } from 'lucide-react'
 import { formatRupiah, formatTanggalPendek, formatPersen } from '@/lib/format'
+import { useFinancialKey } from '@/components/FinancialKeyContext'
 
 interface PreviewData {
   tanggal: string
@@ -26,6 +27,11 @@ interface PreviewData {
   uangMasuk: number
   uangKeluar: number
   posisiKas: number
+  uangMasukByMethod?: Record<string, number>
+  kasDiharapkan?: number | null
+  kasAktual?: number | null
+  selisihKas?: number | null
+  catatanSetoran?: string | null
 }
 
 interface PendingCheckout {
@@ -40,39 +46,69 @@ interface HistoryItem {
   id: string
   tanggalBisnis: string
   status: string
+  calcVersion?: string
   okupansi: number
   pendapatanKamar: number
   pendapatanLain: number
   totalBiaya: number
   labaOperasional: number
+  uangMasuk: number
+  uangKeluar: number
   labaKas: number
   closedBy: { nama: string } | null
 }
 
 export default function TutupHariPage() {
-  const [tanggal, setTanggal] = useState(new Date().toISOString().slice(0, 10))
+  const { unlocked: financialUnlocked } = useFinancialKey()
+  const [tanggal, setTanggal] = useState('')
   const [preview, setPreview] = useState<PreviewData | null>(null)
   const [pendingCheckOuts, setPendingCheckOuts] = useState<PendingCheckout[]>([])
   const [history, setHistory] = useState<HistoryItem[]>([])
   const [loading, setLoading] = useState(true)
   const [processing, setProcessing] = useState(false)
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+  const [lockedAcknowledgement, setLockedAcknowledgement] = useState<{
+    id: string
+    status: 'CLOSED'
+  } | null>(null)
+  const [kasAktual, setKasAktual] = useState('')
+  const [catatanSetoran, setCatatanSetoran] = useState('')
 
-  async function loadData(tgl: string) {
-    setLoading(true)
-    const res = await fetch(`/api/tutup-hari?tanggal=${tgl}`)
+  const loadData = useCallback(async (tgl: string, showLoading = true) => {
+    if (showLoading) setLoading(true)
+    const res = await fetch(
+      tgl ? `/api/tutup-hari?tanggal=${encodeURIComponent(tgl)}` : '/api/tutup-hari'
+    )
     if (res.ok) {
       const data = await res.json()
+      if (!tgl && typeof data.tanggal === 'string') {
+        setTanggal(data.tanggal)
+      }
+      if (!financialUnlocked && typeof data.tanggal === 'string') {
+        setTanggal(data.tanggal)
+      }
       setPreview(data.preview)
       setPendingCheckOuts(data.pendingCheckOuts || [])
       setHistory(data.history || [])
+      if (financialUnlocked) {
+        setKasAktual(
+          data.preview.kasAktual == null ? '' : String(data.preview.kasAktual)
+        )
+        setCatatanSetoran(data.preview.catatanSetoran ?? '')
+      } else {
+        setKasAktual('')
+        setCatatanSetoran('')
+      }
     }
     setLoading(false)
-  }
+  }, [financialUnlocked])
 
   useEffect(() => {
-    loadData(tanggal)
-  }, [tanggal])
+    async function loadCurrentDay() {
+      await loadData(tanggal, false)
+    }
+    void loadCurrentDay()
+  }, [loadData, tanggal])
 
   async function handleCloseDay() {
     setProcessing(true)
@@ -80,20 +116,71 @@ export default function TutupHariPage() {
     const res = await fetch('/api/tutup-hari', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tanggal, postRoomCharges: true }),
+      body: JSON.stringify({
+        tanggal,
+        postRoomCharges: true,
+        kasAktual,
+        catatanSetoran,
+      }),
     })
     const data = await res.json()
     if (!res.ok) {
       setMsg({ type: 'err', text: data.error || 'Gagal menutup hari bisnis' })
+    } else if (!financialUnlocked) {
+      setLockedAcknowledgement({ id: data.id, status: data.status })
+      setPreview((current) =>
+        current ? { ...current, status: data.status } : current
+      )
     } else {
+      setLockedAcknowledgement(null)
       setMsg({ type: 'ok', text: `Hari bisnis ${tanggal} berhasil ditutup & dikunci.` })
       await loadData(tanggal)
     }
     setProcessing(false)
   }
 
+  async function handleSaveSetoran() {
+    setProcessing(true)
+    setMsg(null)
+    const res = await fetch('/api/tutup-hari', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'ADJUST_SETORAN',
+        tanggal,
+        kasAktual,
+        catatanSetoran,
+      }),
+    })
+    const data = await res.json()
+    if (!res.ok) {
+      setMsg({ type: 'err', text: data.error || 'Gagal memperbarui setoran kas.' })
+    } else {
+      setMsg({ type: 'ok', text: 'Setoran kas dan selisih berhasil diperbarui.' })
+      await loadData(tanggal)
+    }
+    setProcessing(false)
+  }
+
+  async function handleReviewVariance() {
+    setProcessing(true)
+    setMsg(null)
+    const res = await fetch('/api/tutup-hari', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'REVIEW_VARIANCE', tanggal }),
+    })
+    const data = await res.json()
+    if (!res.ok) {
+      setMsg({ type: 'err', text: data.error || 'Gagal mencatat tinjauan selisih kas.' })
+    } else {
+      setMsg({ type: 'ok', text: 'Tinjauan selisih kas berhasil dicatat.' })
+    }
+    setProcessing(false)
+  }
+
   async function handleReopenDay() {
-    const alasan = window.prompt('Masukkan alasan membuka kembali hari bisnis ini (khusus Manajer/Owner):')
+    const alasan = window.prompt('Masukkan alasan membuka kembali hari bisnis ini:')
     if (!alasan) return
     setProcessing(true)
     setMsg(null)
@@ -112,6 +199,110 @@ export default function TutupHariPage() {
     setProcessing(false)
   }
 
+  if (!financialUnlocked) {
+    const receipts = preview?.uangMasukByMethod ?? {}
+    return (
+      <div className="mx-auto max-w-3xl space-y-6">
+        <header>
+          <h1 className="text-2xl font-bold text-slate-900">Tutup Hari</h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Data rekonsiliasi rinci tidak tersedia saat Kunci Keuangan terkunci.
+          </p>
+        </header>
+        {msg?.type === 'err' && (
+          <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+            {msg.text}
+          </p>
+        )}
+        {loading || !preview ? (
+          <div className="rounded-xl border border-slate-200 bg-white p-6 text-slate-500">
+            Memuat ringkasan operasional hari ini...
+          </div>
+        ) : (
+          <>
+            <section className="grid gap-4 sm:grid-cols-2">
+              <div className="rounded-xl border border-slate-200 bg-white p-5">
+                <p className="text-sm text-slate-500">Kamar tersedia</p>
+                <p className="mt-1 text-2xl font-bold">{preview.kamarTersedia}</p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-white p-5">
+                <p className="text-sm text-slate-500">Kamar terjual</p>
+                <p className="mt-1 text-2xl font-bold">{preview.kamarTerjual}</p>
+              </div>
+            </section>
+            <section className="rounded-xl border border-slate-200 bg-white p-5">
+              <h2 className="font-semibold text-slate-800">
+                Penerimaan Hari Ini per Metode
+              </h2>
+              <ul className="mt-3 divide-y divide-slate-100">
+                {Object.entries(receipts).map(([method, amount]) => (
+                  <li key={method} className="flex justify-between gap-4 py-2 text-sm">
+                    <span>{method.replace(/_/g, ' ')}</span>
+                    <span className="font-semibold">{formatRupiah(amount)}</span>
+                  </li>
+                ))}
+                {Object.keys(receipts).length === 0 && (
+                  <li className="py-2 text-sm text-slate-500">
+                    Belum ada penerimaan tercatat.
+                  </li>
+                )}
+              </ul>
+            </section>
+            <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-5">
+              <h2 className="font-semibold text-slate-800">Setoran Kas Fisik</h2>
+              <p className="text-sm text-slate-600">
+                Masukkan jumlah setoran fisik dan catatan opsional. Rincian sistem tidak ditampilkan.
+              </p>
+              <label className="block text-sm text-slate-700">
+                Kas fisik / setoran (Rp)
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  required
+                  value={kasAktual}
+                  onChange={(event) => setKasAktual(event.target.value)}
+                  className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </label>
+              <label className="block text-sm text-slate-700">
+                Catatan (opsional)
+                <textarea
+                  value={catatanSetoran}
+                  onChange={(event) => setCatatanSetoran(event.target.value)}
+                  maxLength={2000}
+                  rows={2}
+                  className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </label>
+            </section>
+            {lockedAcknowledgement && (
+              <pre className="overflow-x-auto rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+                {JSON.stringify(lockedAcknowledgement)}
+              </pre>
+            )}
+            {preview.status === 'OPEN' && (
+              <button
+                type="button"
+                disabled={processing || !kasAktual.trim()}
+                onClick={handleCloseDay}
+                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white disabled:opacity-50"
+              >
+                <Lock className="h-4 w-4" />
+                {processing ? 'Memproses...' : 'Tutup Hari Sekarang'}
+              </button>
+            )}
+            {preview.status === 'CLOSED' && (
+              <p className="rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-700">
+                Hari ini sudah ditutup.
+              </p>
+            )}
+          </>
+        )}
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -122,7 +313,10 @@ export default function TutupHariPage() {
         <input
           type="date"
           value={tanggal}
-          onChange={(e) => setTanggal(e.target.value)}
+          onChange={(e) => {
+            setLoading(true)
+            setTanggal(e.target.value)
+          }}
           className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
         />
       </div>
@@ -179,7 +373,7 @@ export default function TutupHariPage() {
               {preview.status === 'OPEN' ? (
                 <button
                   type="button"
-                  disabled={processing}
+                  disabled={processing || !kasAktual.trim()}
                   onClick={handleCloseDay}
                   className="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium cursor-pointer"
                 >
@@ -194,7 +388,7 @@ export default function TutupHariPage() {
                   className="inline-flex items-center gap-2 px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-sm font-medium cursor-pointer"
                 >
                   <Unlock className="w-4 h-4" />
-                  <span>Buka Kembali (Manajer)</span>
+                  <span>Buka Kembali</span>
                 </button>
               )}
             </div>
@@ -205,20 +399,95 @@ export default function TutupHariPage() {
                 <p className="text-lg font-bold">{preview.kamarTerjual} / {preview.kamarTersedia} ({formatPersen(preview.okupansi)})</p>
               </div>
               <div className="p-3 bg-slate-50 rounded-lg">
-                <p className="text-xs text-slate-500">Pendapatan Bersih</p>
-                <p className="text-lg font-bold text-slate-900">{formatRupiah(preview.totalPendapatan)}</p>
+                <p className="text-xs text-slate-500">Uang Masuk (Tunai / Transfer / RedDoorz)</p>
+                <p className="text-lg font-bold text-slate-900">{formatRupiah(Math.round(preview.uangMasuk))}</p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  T: {formatRupiah(Math.round(preview.uangMasukByMethod?.TUNAI ?? 0))} · Trf:{' '}
+                  {formatRupiah(Math.round(preview.uangMasukByMethod?.TRANSFER ?? 0))} · RD:{' '}
+                  {formatRupiah(Math.round(preview.uangMasukByMethod?.REDDOORZ ?? 0))}
+                </p>
               </div>
               <div className="p-3 bg-slate-50 rounded-lg">
-                <p className="text-xs text-slate-500">Total Biaya (Opex + Alokasi + OTA)</p>
-                <p className="text-lg font-bold text-red-600">{formatRupiah(preview.totalBiaya)}</p>
+                <p className="text-xs text-slate-500">Pengeluaran Kas</p>
+                <p className="text-lg font-bold text-red-600">{formatRupiah(Math.round(preview.uangKeluar))}</p>
               </div>
               <div className="p-3 bg-emerald-50 rounded-lg">
-                <p className="text-xs text-emerald-700">Laba Operasional / Laba Kas</p>
-                <p className="text-base font-bold text-emerald-700">
-                  {formatRupiah(preview.labaOperasional)} / {formatRupiah(preview.labaKas)}
+                <p className="text-xs text-emerald-700">Laba Kas</p>
+                <p className="text-lg font-bold text-emerald-700">
+                  {formatRupiah(Math.round(preview.labaKas))}
                 </p>
               </div>
             </div>
+            <section className="space-y-4 border-t pt-5">
+              <h3 className="font-semibold text-slate-800">Setoran &amp; Selisih Kas</h3>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="rounded-lg bg-slate-50 p-3">
+                  <p className="text-xs text-slate-500">Kas sistem</p>
+                  <p className="mt-1 font-semibold">{formatRupiah(preview.kasDiharapkan ?? 0)}</p>
+                </div>
+                <div className="rounded-lg bg-slate-50 p-3">
+                  <p className="text-xs text-slate-500">Kas fisik</p>
+                  <p className="mt-1 font-semibold">
+                    {preview.kasAktual == null ? 'Belum dicatat' : formatRupiah(preview.kasAktual)}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-slate-50 p-3">
+                  <p className="text-xs text-slate-500">Selisih (fisik - sistem)</p>
+                  <p className="mt-1 font-semibold">
+                    {preview.selisihKas == null ? 'Belum dihitung' : formatRupiah(preview.selisihKas)}
+                  </p>
+                </div>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block text-sm text-slate-700">
+                  Kas fisik / setoran (Rp)
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    required
+                    value={kasAktual}
+                    onChange={(event) => setKasAktual(event.target.value)}
+                    className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2"
+                  />
+                </label>
+                <label className="block text-sm text-slate-700">
+                  Catatan setoran (opsional)
+                  <textarea
+                    value={catatanSetoran}
+                    onChange={(event) => setCatatanSetoran(event.target.value)}
+                    maxLength={2000}
+                    rows={2}
+                    className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2"
+                  />
+                </label>
+              </div>
+              {preview.status === 'CLOSED' && (
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={processing || !kasAktual.trim()}
+                    onClick={handleSaveSetoran}
+                    className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+                  >
+                    Simpan Penyesuaian Setoran
+                  </button>
+                  <button
+                    type="button"
+                    disabled={processing}
+                    onClick={handleReviewVariance}
+                    className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 disabled:opacity-50"
+                  >
+                    Catat Tinjauan Selisih
+                  </button>
+                </div>
+              )}
+              {preview.catatanSetoran && (
+                <p className="text-sm text-slate-600">
+                  Catatan tersimpan: {preview.catatanSetoran}
+                </p>
+              )}
+            </section>
           </div>
 
           {/* History Table */}
@@ -232,17 +501,18 @@ export default function TutupHariPage() {
                   <tr>
                     <th className="py-3 px-4">Tanggal Bisnis</th>
                     <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4">Versi</th>
                     <th className="py-3 px-4">Okupansi</th>
-                    <th className="py-3 px-4 text-right">Pendapatan</th>
-                    <th className="py-3 px-4 text-right">Biaya</th>
-                    <th className="py-3 px-4 text-right">Laba Ops</th>
+                    <th className="py-3 px-4 text-right">Uang Masuk</th>
+                    <th className="py-3 px-4 text-right">Pengeluaran</th>
+                    <th className="py-3 px-4 text-right">Laba Kas</th>
                     <th className="py-3 px-4">Ditutup Oleh</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {history.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-6 text-center text-slate-500">Belum ada riwayat tutup hari.</td>
+                      <td colSpan={8} className="py-6 text-center text-slate-500">Belum ada riwayat tutup hari.</td>
                     </tr>
                   ) : (
                     history.map((h) => (
@@ -255,10 +525,11 @@ export default function TutupHariPage() {
                             {h.status}
                           </span>
                         </td>
+                        <td className="py-2.5 px-4 font-mono text-[11px] text-slate-500">{h.calcVersion || 'WIB_CASH_V2'}</td>
                         <td className="py-2.5 px-4">{formatPersen(h.okupansi)}</td>
-                        <td className="py-2.5 px-4 text-right">{formatRupiah(h.pendapatanKamar + h.pendapatanLain)}</td>
-                        <td className="py-2.5 px-4 text-right">{formatRupiah(h.totalBiaya)}</td>
-                        <td className="py-2.5 px-4 text-right font-semibold text-emerald-700">{formatRupiah(h.labaOperasional)}</td>
+                        <td className="py-2.5 px-4 text-right">{formatRupiah(Math.round(h.uangMasuk))}</td>
+                        <td className="py-2.5 px-4 text-right">{formatRupiah(Math.round(h.uangKeluar))}</td>
+                        <td className="py-2.5 px-4 text-right font-semibold text-emerald-700">{formatRupiah(Math.round(h.labaKas))}</td>
                         <td className="py-2.5 px-4 text-slate-600">{h.closedBy?.nama || '-'}</td>
                       </tr>
                     ))

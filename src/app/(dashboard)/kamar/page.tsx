@@ -153,7 +153,10 @@ export default function KamarPage() {
   }, [])
 
   useEffect(() => {
-    fetchKamar()
+    async function loadInitialRooms() {
+      await fetchKamar()
+    }
+    void loadInitialRooms()
   }, [fetchKamar])
 
   async function handleAddRoomType(e: React.FormEvent) {

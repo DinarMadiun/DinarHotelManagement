@@ -3,6 +3,12 @@ import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
 import { createAuditLog } from '@/lib/audit'
+import { requireSameOrigin } from '@/lib/csrf'
+import { projectGuestResponse } from '@/lib/financial-fields'
+import {
+  FINANCIAL_UNLOCK_COOKIE,
+  isFinancialUnlocked,
+} from '@/lib/financial-unlock'
 import { encryptText, decryptText } from '@/lib/crypto'
 import { maskIdentitas } from '@/lib/format'
 import { validateGuestAddress } from '@/lib/guest-validation'
@@ -27,6 +33,7 @@ function sanitizeGuestForAudit(guest: {
   alamat: string | null
   flagVip: boolean
   flagBlacklist: boolean
+  tamuLangganan: boolean
   catatan: string | null
   persetujuanPrivasi: boolean
 }) {
@@ -43,6 +50,7 @@ function sanitizeGuestForAudit(guest: {
     alamat: guest.alamat,
     flagVip: guest.flagVip,
     flagBlacklist: guest.flagBlacklist,
+    tamuLangganan: guest.tamuLangganan,
     catatan: guest.catatan,
     persetujuanPrivasi: guest.persetujuanPrivasi,
   }
@@ -56,8 +64,12 @@ function toOptionalTrimmedString(value: unknown): string | null {
 
 export async function GET(request: NextRequest) {
   try {
-    const { error } = await authorizeApi('tamu.read')
-    if (error) return error
+    const auth = await authorizeApi('tamu.read')
+    if (auth.error) return auth.error
+    const unlocked = await isFinancialUnlocked(
+      auth.user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
 
     const { searchParams } = new URL(request.url)
     const q = searchParams.get('q')?.trim() || ''
@@ -90,16 +102,23 @@ export async function GET(request: NextRequest) {
     })
 
     const guests = rawGuests.map(maskGuestIdentitas)
-    return NextResponse.json({ guests })
+    return NextResponse.json(projectGuestResponse({ guests }, unlocked))
   } catch (err) {
     return handleApiError(err, 'GET /api/tamu')
   }
 }
 
 export async function POST(request: NextRequest) {
+  const csrfError = requireSameOrigin(request)
+  if (csrfError) return csrfError
+
   try {
     const { user, error } = await authorizeApi('tamu.write')
     if (error) return error
+    const unlocked = await isFinancialUnlocked(
+      user,
+      request.cookies.get(FINANCIAL_UNLOCK_COOKIE)?.value
+    )
 
     const body = await request.json()
     const {
@@ -113,6 +132,7 @@ export async function POST(request: NextRequest) {
       alamat,
       flagVip,
       flagBlacklist,
+      tamuLangganan,
       catatan,
       persetujuanPrivasi,
       forceCreate,
@@ -141,10 +161,10 @@ export async function POST(request: NextRequest) {
 
       if (duplicate) {
         return NextResponse.json(
-          {
+          projectGuestResponse({
             error: 'Potensi tamu duplikat ditemukan',
             duplicate: maskGuestIdentitas(duplicate),
-          },
+          }, unlocked),
           { status: 409 }
         )
       }
@@ -170,6 +190,7 @@ export async function POST(request: NextRequest) {
         alamat: addressCheck.value,
         flagVip: Boolean(flagVip),
         flagBlacklist: Boolean(flagBlacklist),
+        tamuLangganan: Boolean(tamuLangganan),
         catatan: toOptionalTrimmedString(catatan),
         persetujuanPrivasi: Boolean(persetujuanPrivasi),
       },
@@ -189,7 +210,10 @@ export async function POST(request: NextRequest) {
       keterangan: `Menambahkan data tamu: ${guest.nama}`,
     })
 
-    return NextResponse.json({ guest: maskGuestIdentitas(guest) }, { status: 201 })
+    return NextResponse.json(
+      projectGuestResponse({ guest: maskGuestIdentitas(guest) }, unlocked),
+      { status: 201 }
+    )
   } catch (err) {
     return handleApiError(err, 'POST /api/tamu')
   }

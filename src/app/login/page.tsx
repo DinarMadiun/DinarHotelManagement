@@ -30,24 +30,18 @@ export default function LoginPage() {
         return
       }
 
-      if (data.user?.role === 'RESEPSIONIS') {
-        router.push('/reservasi')
-      } else if (data.user?.role === 'ADMIN_KEUANGAN') {
-        router.push('/pengeluaran')
-      } else {
-        router.push('/laporan')
+      if (data.mustChangePassword) {
+        router.push('/ganti-password')
+        router.refresh()
+        return
       }
+
+      router.push('/reservasi')
       router.refresh()
     } catch {
       setError('Gagal terhubung ke server')
       setLoading(false)
     }
-  }
-
-  function fillDemo(user: string) {
-    setUsername(user)
-    setPassword('admin123')
-    setError('')
   }
 
   return (
@@ -107,24 +101,6 @@ export default function LoginPage() {
             {loading ? 'Memproses...' : 'Masuk'}
           </button>
         </form>
-
-        <div className="pt-4 border-t border-slate-200">
-          <p className="text-xs text-slate-500 mb-2 text-center">Akun Demo (password: <code className="bg-slate-100 px-1 rounded">admin123</code>)</p>
-          <div className="grid grid-cols-2 gap-2">
-            <button type="button" onClick={() => fillDemo('owner')} className="text-xs py-1.5 px-2 bg-slate-100 hover:bg-slate-200 rounded text-slate-700 cursor-pointer">
-              Owner
-            </button>
-            <button type="button" onClick={() => fillDemo('manajer')} className="text-xs py-1.5 px-2 bg-slate-100 hover:bg-slate-200 rounded text-slate-700 cursor-pointer">
-              Manajer
-            </button>
-            <button type="button" onClick={() => fillDemo('resepsionis')} className="text-xs py-1.5 px-2 bg-slate-100 hover:bg-slate-200 rounded text-slate-700 cursor-pointer">
-              Resepsionis
-            </button>
-            <button type="button" onClick={() => fillDemo('keuangan')} className="text-xs py-1.5 px-2 bg-slate-100 hover:bg-slate-200 rounded text-slate-700 cursor-pointer">
-              Keuangan
-            </button>
-          </div>
-        </div>
       </div>
     </div>
   )
