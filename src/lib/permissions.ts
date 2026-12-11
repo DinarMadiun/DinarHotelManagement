@@ -132,6 +132,7 @@ export const API_ROUTE_ACCESS_MATRIX = {
   '/api/tamu/[id]': {
     GET: { permission: 'tamu.read', financialKey: 'optional', csrf: false },
     PUT: { permission: 'tamu.write', financialKey: 'optional', csrf: true },
+    DELETE: { permission: 'tamu.write', financialKey: 'optional', csrf: true },
   },
   '/api/tarif': {
     GET: { permission: 'tarif.read', financialKey: 'none', csrf: false },

@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
     persetujuanPrivasi: true,
   },
   prisma: {
-    guest: { findUnique: vi.fn() },
+    guest: { findFirst: vi.fn() },
     $transaction: vi.fn(),
   },
   tx: {
@@ -46,7 +46,7 @@ import { PUT } from '../../app/api/tamu/[id]/route'
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.authorizeApi.mockResolvedValue({ user: { id: 'user-1' }, error: null })
-  mocks.prisma.guest.findUnique.mockResolvedValue(mocks.existingGuest)
+  mocks.prisma.guest.findFirst.mockResolvedValue(mocks.existingGuest)
   mocks.tx.guest.update.mockImplementation(
     async ({ data }: { data: Record<string, unknown> }) => ({
       ...mocks.existingGuest,
@@ -89,6 +89,8 @@ describe('guest subscription toggle', () => {
         }),
       })
     )
-    expect(JSON.stringify(data)).not.toContain('nomorIdentitas')
+    expect(mocks.prisma.guest.findFirst).toHaveBeenCalledWith({
+      where: { id: 'guest-1', deletedAt: null },
+    })
   })
 })

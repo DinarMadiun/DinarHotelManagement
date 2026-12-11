@@ -1200,7 +1200,7 @@ export default function ReservasiPage() {
                     </h3>
                     <div>
                       <label htmlFor="old-guest-search" className="mb-1 block text-xs font-semibold text-slate-700">
-                        Tamu lama (nama / telepon)
+                        Tamu lama (nama / telepon / No. KTP)
                       </label>
                       <input
                         id="old-guest-search"
@@ -1209,7 +1209,7 @@ export default function ReservasiPage() {
                         maxLength={100}
                         autoComplete="off"
                         onChange={(event) => setOldGuestSearch(event.target.value)}
-                        placeholder="Masukkan minimal 3 karakter"
+                        placeholder="Nama, telepon, atau min. 4 digit KTP"
                         className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       />
                       <p className="mt-1 text-[11px] text-slate-500">
@@ -1367,12 +1367,12 @@ export default function ReservasiPage() {
                         </label>
                         <input
                           id="guest-identity-number"
-                          type="password"
+                          type="text"
                           autoComplete="off"
                           value={guestIdentityNumber}
                           readOnly={Boolean(selectedGuest)}
                           onChange={(event) => setGuestIdentityNumber(event.target.value)}
-                          placeholder={selectedGuest ? 'Sudah tercatat (tersamarkan)' : ''}
+                          placeholder={selectedGuest ? 'Belum tercatat' : ''}
                           className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 read-only:bg-slate-50"
                         />
                       </div>

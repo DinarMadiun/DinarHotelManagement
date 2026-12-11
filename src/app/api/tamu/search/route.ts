@@ -2,14 +2,22 @@ import { NextRequest, NextResponse } from 'next/server'
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { authorizeApi, handleApiError } from '@/lib/api-utils'
+import {
+  ACTIVE_GUEST_WHERE,
+  identitasMatches,
+  safeDecryptIdentitas,
+} from '@/lib/guest-identity'
 
 const MAX_SEARCH_RESULTS = 10
 const MAX_SEARCH_LENGTH = 100
+/** Minimum digits in the query before the encrypted identity number is scanned. */
+const MIN_IDENTITY_DIGITS = 4
 
 const guestSearchSelect = {
   id: true,
   nama: true,
   telepon: true,
+  nomorIdentitas: true,
   reservations: {
     where: { status: { in: ['CHECKED_IN', 'CHECKED_OUT'] } },
     orderBy: { tanggalCheckIn: 'desc' },
@@ -64,10 +72,11 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Kata pencarian maksimal 100 karakter.' }, { status: 400 })
     }
 
-    const [guests, duplicate] = await Promise.all([
+    const [nameOrPhoneGuests, duplicate] = await Promise.all([
       prisma.guest.findMany({
         where: {
           tamuLangganan: true,
+          ...ACTIVE_GUEST_WHERE,
           OR: [
             { nama: { contains: query, mode: 'insensitive' } },
             { telepon: { contains: query } },
@@ -80,6 +89,8 @@ export async function GET(request: NextRequest) {
       findDuplicateHint(params),
     ])
 
+    const guests = await appendIdentityMatches(query, nameOrPhoneGuests)
+
     return NextResponse.json({
       guests: guests.map((guest) => toSearchResult(guest)),
       duplicate: duplicate ? toSearchResult(duplicate) : null,
@@ -87,6 +98,35 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     return handleApiError(error, 'GET /api/tamu/search')
   }
+}
+
+async function appendIdentityMatches(
+  query: string,
+  current: GuestSearchRow[]
+): Promise<GuestSearchRow[]> {
+  // Identity numbers are encrypted with a random IV, so match them after decrypting.
+  // Only scan when the query looks like an identity number fragment.
+  const digits = query.replace(/\D/g, '')
+  if (current.length >= MAX_SEARCH_RESULTS || digits.length < MIN_IDENTITY_DIGITS) {
+    return current
+  }
+
+  const seen = new Set(current.map((guest) => guest.id))
+  const candidates = await prisma.guest.findMany({
+    where: {
+      tamuLangganan: true,
+      ...ACTIVE_GUEST_WHERE,
+      nomorIdentitas: { not: null },
+      id: { notIn: [...seen] },
+    },
+    select: guestSearchSelect,
+    orderBy: { updatedAt: 'desc' },
+  })
+
+  const matches = candidates.filter((guest) =>
+    identitasMatches(safeDecryptIdentitas(guest.nomorIdentitas), query)
+  )
+  return [...current, ...matches].slice(0, MAX_SEARCH_RESULTS)
 }
 
 async function findDuplicateHint(params: URLSearchParams) {
@@ -97,6 +137,7 @@ async function findDuplicateHint(params: URLSearchParams) {
   return prisma.guest.findFirst({
     where: {
       tamuLangganan: true,
+      ...ACTIVE_GUEST_WHERE,
       nama: { equals: name, mode: 'insensitive' },
       telepon: phone,
     },
