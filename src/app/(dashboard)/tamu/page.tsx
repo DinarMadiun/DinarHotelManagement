@@ -46,9 +46,10 @@ export default function TamuPage() {
   const [guests, setGuests] = useState<GuestItem[]>([])
   const [loading, setLoading] = useState(true)
   const [q, setQ] = useState('')
-  const queryRef = useRef(q)
-  queryRef.current = q
   const [filterWna, setFilterWna] = useState('')
+  const requestSeqRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
+  const hasLoadedRef = useRef(false)
   const [showModal, setShowModal] = useState(false)
   const [editingGuest, setEditingGuest] = useState<GuestItem | null>(null)
   const [duplicateWarn, setDuplicateWarn] = useState<GuestItem | null>(null)
@@ -75,25 +76,45 @@ export default function TamuPage() {
     persetujuanPrivasi: true,
   })
 
-  const loadGuests = useCallback(async (showLoading = true) => {
+  const loadGuests = useCallback(async (showLoading = true, queryValue = q) => {
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    const seq = ++requestSeqRef.current
+
     if (showLoading) setLoading(true)
     const params = new URLSearchParams()
-    if (queryRef.current) params.set('q', queryRef.current)
+    const trimmed = queryValue.trim()
+    if (trimmed) params.set('q', trimmed)
     if (filterWna) params.set('kewarganegaraan', filterWna)
-    const res = await fetch(`/api/tamu?${params.toString()}`)
-    if (res.ok) {
+
+    try {
+      const res = await fetch(`/api/tamu?${params.toString()}`, {
+        signal: controller.signal,
+      })
+      if (!res.ok || seq !== requestSeqRef.current) return
       const data = await res.json()
-      setGuests(data.guests || [])
+      if (seq === requestSeqRef.current) {
+        setGuests(data.guests || [])
+        setLoading(false)
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return
+      if (seq === requestSeqRef.current) setLoading(false)
     }
-    setLoading(false)
-  }, [filterWna])
+  }, [filterWna, q])
 
   useEffect(() => {
-    async function loadCurrentGuests() {
-      await loadGuests(false)
-    }
-    void loadCurrentGuests()
-  }, [loadGuests])
+    const isInitial = !hasLoadedRef.current
+    hasLoadedRef.current = true
+    const delay = isInitial || q.trim() === '' ? 0 : 250
+    const timer = setTimeout(() => {
+      void loadGuests(false, q)
+    }, delay)
+    return () => clearTimeout(timer)
+  }, [loadGuests, q])
+
+  useEffect(() => () => abortRef.current?.abort(), [])
 
   function openAddModal() {
     setEditingGuest(null)
@@ -308,7 +329,10 @@ export default function TamuPage() {
       )}
       <div className="flex flex-col sm:flex-row gap-3">
         <form
-          onSubmit={(e) => { e.preventDefault(); loadGuests() }}
+          onSubmit={(e) => {
+            e.preventDefault()
+            void loadGuests(false, q)
+          }}
           className="flex-1 flex gap-2"
         >
           <div className="relative flex-1">
@@ -318,12 +342,19 @@ export default function TamuPage() {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder="Cari nama, No. KTP/identitas, telepon, email, kota asal, atau alamat..."
-              className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+              className="w-full pl-9 pr-9 py-2 border border-slate-300 rounded-lg text-sm bg-white"
             />
+            {q && (
+              <button
+                type="button"
+                onClick={() => setQ('')}
+                aria-label="Hapus pencarian"
+                className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
-          <button type="submit" className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs font-medium cursor-pointer">
-            Cari
-          </button>
         </form>
         <select
           value={filterWna}
