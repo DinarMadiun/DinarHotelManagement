@@ -150,7 +150,7 @@ describe('mixed operational and financial projections', () => {
     expect(projectReservationResponse(data, false)).toEqual(expected)
   })
 
-  it('removes rate data from rooms and identity/financial stay details from guests', () => {
+  it('removes rate data from rooms and financial stay details from guests, keeping the guest identity number', () => {
     expect(
       projectRoomResponse(
         {
@@ -166,21 +166,19 @@ describe('mixed operational and financial projections', () => {
       summary: { kamarTersedia: 1 },
     })
 
-    expect(
-      projectGuestResponse(
-        {
-          nama: 'Guest',
-          kewarganegaraan: 'WNA',
-          nomorIdentitas: 'ciphertext',
-          reservations: [{ tanggalCheckIn: '2026-12-04', totalKeseluruhan: 500, folio: { balance: 100 } }],
-        },
-        false
-      )
-    ).toEqual({
+    const guest = {
       nama: 'Guest',
       kewarganegaraan: 'WNA',
+      nomorIdentitas: '3519012345678901',
+      reservations: [{ tanggalCheckIn: '2026-12-04', totalKeseluruhan: 500, folio: { balance: 100 } }],
+    }
+    expect(projectGuestResponse(guest, false)).toEqual({
+      nama: 'Guest',
+      kewarganegaraan: 'WNA',
+      nomorIdentitas: '3519012345678901',
       reservations: [{ tanggalCheckIn: '2026-12-04' }],
     })
+    expect(projectGuestResponse(guest, true)).toEqual(guest)
   })
 
   it('lets locked expense entry select a category by name and returns only an opaque acknowledgement', () => {

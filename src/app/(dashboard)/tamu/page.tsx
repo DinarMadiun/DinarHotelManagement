@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Users, UserPlus, Search, Star, Ban, History, Edit3, X, AlertTriangle } from 'lucide-react'
+import { Users, UserPlus, Search, Star, Ban, History, Edit3, X, AlertTriangle, Trash2 } from 'lucide-react'
 import { formatTanggalPendek, formatRupiah } from '@/lib/format'
 import {
   MAX_GUEST_ADDRESS_LENGTH,
@@ -55,6 +55,10 @@ export default function TamuPage() {
   const [detailGuest, setDetailGuest] = useState<GuestDetail | null>(null)
   const [err, setErr] = useState('')
   const [subscriptionUpdating, setSubscriptionUpdating] = useState<string | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<GuestItem | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
+  const [notice, setNotice] = useState('')
 
   const [form, setForm] = useState({
     nama: '',
@@ -226,6 +230,36 @@ export default function TamuPage() {
     }
   }
 
+  function openDeleteDialog(guest: GuestItem) {
+    setDeleteError('')
+    setNotice('')
+    setDeleteTarget(guest)
+  }
+
+  async function confirmDelete() {
+    if (!deleteTarget) return
+    setDeleting(true)
+    setDeleteError('')
+    try {
+      const res = await fetch(`/api/tamu/${deleteTarget.id}`, { method: 'DELETE' })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Gagal menghapus data tamu')
+      const deletedId = deleteTarget.id
+      setGuests((current) => current.filter((item) => item.id !== deletedId))
+      if (detailGuest?.id === deletedId) setDetailGuest(null)
+      setNotice(
+        data.mode === 'SOFT'
+          ? `Data tamu ${deleteTarget.nama} dihapus dari daftar. Riwayat reservasi & laporan tetap tersimpan.`
+          : `Data tamu ${deleteTarget.nama} dihapus permanen.`
+      )
+      setDeleteTarget(null)
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : 'Gagal menghapus data tamu')
+    } finally {
+      setDeleting(false)
+    }
+  }
+
   const totalWna = guests.filter((g) => g.kewarganegaraan === 'WNA').length
   const totalVip = guests.filter((g) => g.flagVip).length
 
@@ -234,7 +268,7 @@ export default function TamuPage() {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Data Tamu &amp; Pengunjung</h1>
-          <p className="text-sm text-slate-500">Profil tamu, perlindungan privasi (enkripsi + masking), dan riwayat menginap</p>
+          <p className="text-sm text-slate-500">Profil tamu, nomor identitas, dan riwayat menginap</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
@@ -264,6 +298,14 @@ export default function TamuPage() {
       </div>
 
       {/* Filter & Search */}
+      {notice && (
+        <div className="p-2.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-lg flex justify-between items-center gap-3">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice('')} className="text-emerald-600 hover:text-emerald-800" aria-label="Tutup pemberitahuan">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       <div className="flex flex-col sm:flex-row gap-3">
         <form
           onSubmit={(e) => { e.preventDefault(); loadGuests() }}
@@ -275,7 +317,7 @@ export default function TamuPage() {
               type="text"
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="Cari nama, telepon, email, kota asal, atau alamat..."
+              placeholder="Cari nama, No. KTP/identitas, telepon, email, kota asal, atau alamat..."
               className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
             />
           </div>
@@ -313,7 +355,7 @@ export default function TamuPage() {
                 <tr>
                   <th className="py-3 px-4">Nama Tamu</th>
                   <th className="py-3 px-4">Kontak</th>
-                  <th className="py-3 px-4">Identitas (Masked)</th>
+                  <th className="py-3 px-4">Identitas</th>
                   <th className="py-3 px-4">Asal</th>
                   <th className="py-3 px-4">Alamat</th>
                   <th className="py-3 px-4">Menginap</th>
@@ -374,6 +416,13 @@ export default function TamuPage() {
                           className="inline-flex items-center gap-1 text-xs text-indigo-600 hover:underline cursor-pointer"
                         >
                           <History className="w-3.5 h-3.5" /> Riwayat
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openDeleteDialog(g)}
+                          className="inline-flex items-center gap-1 text-xs text-red-600 hover:underline cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Hapus
                         </button>
                       </div>
                     </td>
@@ -473,7 +522,7 @@ export default function TamuPage() {
                   </select>
                 </div>
                 <div className="col-span-2">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Nomor Identitas (Terenkripsi)</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Nomor Identitas</label>
                   <input
                     type="text"
                     value={form.nomorIdentitas}
@@ -574,6 +623,14 @@ export default function TamuPage() {
                 <h2 className="font-bold text-slate-900">{detailGuest.nama}</h2>
                 <p className="text-xs text-slate-500">{detailGuest.telepon || '-'} · {detailGuest.kotaAsal || '-'}</p>
                 <p className="text-xs text-slate-600 mt-1">
+                  <span className="font-medium text-slate-700">Identitas:</span>{' '}
+                  <span className="font-mono">
+                    {detailGuest.jenisIdentitas
+                      ? `${detailGuest.jenisIdentitas}: ${detailGuest.nomorIdentitas || '-'}`
+                      : '-'}
+                  </span>
+                </p>
+                <p className="text-xs text-slate-600 mt-1">
                   <span className="font-medium text-slate-700">Alamat:</span>{' '}
                   {formatGuestAddress(detailGuest.alamat)}
                 </p>
@@ -615,6 +672,56 @@ export default function TamuPage() {
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal Konfirmasi Hapus Tamu */}
+      {deleteTarget && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+          <div role="alertdialog" aria-modal="true" aria-labelledby="hapus-tamu-title" className="bg-white rounded-xl max-w-md w-full p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-full bg-red-50">
+                <Trash2 className="w-5 h-5 text-red-600" />
+              </div>
+              <div className="space-y-1">
+                <h2 id="hapus-tamu-title" className="font-bold text-slate-900">Hapus data tamu?</h2>
+                <p className="text-sm text-slate-700">
+                  <span className="font-semibold">{deleteTarget.nama}</span>
+                  {deleteTarget.jenisIdentitas && deleteTarget.nomorIdentitas
+                    ? ` · ${deleteTarget.jenisIdentitas}: ${deleteTarget.nomorIdentitas}`
+                    : ''}
+                </p>
+                <p className="text-xs text-slate-500">
+                  {(deleteTarget._count?.reservations ?? 0) > 0
+                    ? `Tamu ini punya ${deleteTarget._count?.reservations} riwayat menginap. Profil akan hilang dari Data Tamu dan pencarian tamu lama, tetapi riwayat reservasi, folio, kuitansi, dan laporan kas tetap tersimpan.`
+                    : 'Tamu ini belum pernah menginap. Data akan dihapus permanen.'}
+                </p>
+              </div>
+            </div>
+
+            {deleteError && (
+              <div className="p-2.5 bg-red-50 border border-red-200 text-red-700 text-xs rounded-lg">{deleteError}</div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-3 border-t">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 text-xs text-slate-600 hover:bg-slate-100 rounded-lg"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void confirmDelete()}
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white rounded-lg text-xs font-medium cursor-pointer"
+              >
+                {deleting ? 'Menghapus...' : 'Ya, Hapus'}
+              </button>
+            </div>
           </div>
         </div>
       )}

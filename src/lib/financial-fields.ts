@@ -226,11 +226,15 @@ export function projectRoomResponse<T>(response: T, unlocked: boolean): T {
   ) as T
 }
 
+/**
+ * Data Tamu responses (/api/tamu, /api/tamu/[id]) intentionally keep the guest's
+ * decrypted identity number visible to signed-in staff (client request 2026-12-10).
+ * Financial stay fields are still removed while the financial key is locked.
+ * Every other projection keeps stripping identity fields.
+ */
 export function projectGuestResponse<T>(response: T, unlocked: boolean): T {
   return (
-    unlocked
-      ? stripIdentity(response)
-      : stripIdentity(stripRecursively(response, GUEST_FINANCIAL_FIELDS))
+    unlocked ? response : stripRecursively(response, GUEST_FINANCIAL_FIELDS)
   ) as T
 }
 

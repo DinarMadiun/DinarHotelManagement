@@ -9,17 +9,19 @@ import {
   FINANCIAL_UNLOCK_COOKIE,
   isFinancialUnlocked,
 } from '@/lib/financial-unlock'
-import { encryptText, decryptText } from '@/lib/crypto'
-import { maskIdentitas } from '@/lib/format'
+import { encryptText } from '@/lib/crypto'
 import { validateGuestAddress } from '@/lib/guest-validation'
+import {
+  ACTIVE_GUEST_WHERE,
+  identitasMatches,
+  maskGuestIdentitasForAudit,
+  revealGuestIdentitas,
+} from '@/lib/guest-identity'
 
-function maskGuestIdentitas<T extends { nomorIdentitas: string | null }>(guest: T): T {
-  return {
-    ...guest,
-    nomorIdentitas: guest.nomorIdentitas
-      ? maskIdentitas(decryptText(guest.nomorIdentitas))
-      : null,
-  }
+const MAX_QUERY_LENGTH = 100
+
+function textMatches(value: string | null, needle: string): boolean {
+  return Boolean(value && value.toLowerCase().includes(needle))
 }
 
 function sanitizeGuestForAudit(guest: {
@@ -42,9 +44,7 @@ function sanitizeGuestForAudit(guest: {
     telepon: guest.telepon,
     email: guest.email,
     jenisIdentitas: guest.jenisIdentitas,
-    nomorIdentitas: guest.nomorIdentitas
-      ? maskIdentitas(decryptText(guest.nomorIdentitas))
-      : null,
+    nomorIdentitas: maskGuestIdentitasForAudit(guest.nomorIdentitas),
     kewarganegaraan: guest.kewarganegaraan,
     kotaAsal: guest.kotaAsal,
     alamat: guest.alamat,
@@ -72,20 +72,10 @@ export async function GET(request: NextRequest) {
     )
 
     const { searchParams } = new URL(request.url)
-    const q = searchParams.get('q')?.trim() || ''
+    const q = (searchParams.get('q')?.trim() || '').slice(0, MAX_QUERY_LENGTH)
     const kewarganegaraan = searchParams.get('kewarganegaraan')?.trim() || ''
 
-    const where: Prisma.GuestWhereInput = {}
-
-    if (q) {
-      where.OR = [
-        { nama: { contains: q } },
-        { telepon: { contains: q } },
-        { email: { contains: q } },
-        { kotaAsal: { contains: q } },
-        { alamat: { contains: q } },
-      ]
-    }
+    const where: Prisma.GuestWhereInput = { ...ACTIVE_GUEST_WHERE }
 
     if (kewarganegaraan) {
       where.kewarganegaraan = kewarganegaraan
@@ -101,7 +91,21 @@ export async function GET(request: NextRequest) {
       orderBy: { updatedAt: 'desc' },
     })
 
-    const guests = rawGuests.map(maskGuestIdentitas)
+    // nomorIdentitas is AES-256-GCM with a random IV, so it cannot be matched in SQL.
+    // Decrypt in memory and match name/contact/address/identity in one pass.
+    const needle = q.toLowerCase()
+    const guests = rawGuests
+      .map(revealGuestIdentitas)
+      .filter((guest) =>
+        !needle ||
+        textMatches(guest.nama, needle) ||
+        textMatches(guest.telepon, needle) ||
+        textMatches(guest.email, needle) ||
+        textMatches(guest.kotaAsal, needle) ||
+        textMatches(guest.alamat, needle) ||
+        identitasMatches(guest.nomorIdentitas, q)
+      )
+
     return NextResponse.json(projectGuestResponse({ guests }, unlocked))
   } catch (err) {
     return handleApiError(err, 'GET /api/tamu')
@@ -147,7 +151,7 @@ export async function POST(request: NextRequest) {
 
     if (!forceCreate && trimmedTelepon) {
       const candidates = await prisma.guest.findMany({
-        where: { telepon: trimmedTelepon },
+        where: { telepon: trimmedTelepon, ...ACTIVE_GUEST_WHERE },
         include: {
           _count: {
             select: { reservations: true },
@@ -163,7 +167,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(
           projectGuestResponse({
             error: 'Potensi tamu duplikat ditemukan',
-            duplicate: maskGuestIdentitas(duplicate),
+            duplicate: revealGuestIdentitas(duplicate),
           }, unlocked),
           { status: 409 }
         )
@@ -211,7 +215,7 @@ export async function POST(request: NextRequest) {
     })
 
     return NextResponse.json(
-      projectGuestResponse({ guest: maskGuestIdentitas(guest) }, unlocked),
+      projectGuestResponse({ guest: revealGuestIdentitas(guest) }, unlocked),
       { status: 201 }
     )
   } catch (err) {

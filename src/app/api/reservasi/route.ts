@@ -364,7 +364,10 @@ export async function POST(request: NextRequest) {
         })
       } else {
         const existingGuest = await tx.guest.findUnique({ where: { id: selectedGuestId } })
-        if (!existingGuest) throw new HttpError('Data tamu tidak ditemukan', 404)
+        // Soft-deleted guests are removed from Data Tamu and cannot start a new stay.
+        if (!existingGuest || existingGuest.deletedAt) {
+          throw new HttpError('Data tamu tidak ditemukan', 404)
+        }
 
         const candidateAddress = guestAlamat !== undefined ? guestAlamat : existingGuest.alamat
         const addressCheck = validateGuestAddress(candidateAddress, { required: true })
